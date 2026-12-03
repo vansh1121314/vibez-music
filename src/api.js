@@ -1,4 +1,4 @@
-import { Capacitor } from '@capacitor/core';
+﻿import { Capacitor } from '@capacitor/core';
 import CryptoJS from 'crypto-js';
 
 const DES_KEY = CryptoJS.enc.Utf8.parse('38346591');
@@ -48,6 +48,10 @@ function mapSong(item) {
   const title = clean(item.title || item.song);
   const album = clean(m.album || item.album || 'Single');
 
+  // Preserve full ISO date (YYYY-MM-DD) when JioSaavn provides one
+  const rawDate = String(m.release_date || item.release_date || '').trim();
+  const releaseDate = /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : '';
+
   return {
     id: item.id,
     title,
@@ -56,6 +60,7 @@ function mapSong(item) {
     allArtists: allArtists.length ? allArtists : [clean(artists).split(',')[0].trim()],
     artistIds,
     album,
+    releaseDate,
     language: clean(item.language || m.language || 'hindi').toLowerCase(),
     playCount: Number(item.play_count || m.play_count || 0),
     duration: Number(m.duration || item.duration || 0),
@@ -80,8 +85,9 @@ async function fetchJson(params) {
 export async function apiMusic(action, params = {}) {
   if (action === 'trending') {
     const lang = params.lang || 'hindi';
-    try {
-      const data = await fetchJson({
+    const year = new Date().getFullYear();
+    const [trendData, latestData] = await Promise.all([
+      fetchJson({
         __call: 'content.getTrending',
         api_version: '4',
         _format: 'json',
@@ -89,12 +95,24 @@ export async function apiMusic(action, params = {}) {
         ctx: 'web6dot0',
         entity_type: 'song',
         entity_language: lang,
-      });
-      const arr = Array.isArray(data) ? data : data.results || [];
-      const songs = arr.map(mapSong).filter(Boolean);
-      if (songs.length) return { ok: true, songs };
-    } catch {}
-    return apiMusic('search', { q: `${lang} latest hits` });
+      }).catch(() => []),
+      fetchJson({
+        __call: 'search.getResults',
+        _format: 'json',
+        _marker: '0',
+        cc: 'in',
+        includeMetaTags: '1',
+        api_version: '4',
+        q: `${lang} ${year} new songs`,
+        p: '1',
+        n: '30',
+      }).catch(() => ({ results: [] })),
+    ]);
+
+    const arr1 = Array.isArray(trendData) ? trendData : trendData.results || [];
+    const arr2 = latestData?.results || [];
+    const songs = [...arr1, ...arr2].map(mapSong).filter(Boolean);
+    return { ok: true, songs };
   }
 
   if (action === 'search') {
@@ -183,6 +201,31 @@ export async function apiMusic(action, params = {}) {
     const songs = raw.map(mapSong).filter(Boolean);
     const artistImage = (details?.image || '').replace(/150x150|50x50/, '500x500');
     return { ok: true, songs, artistImage };
+  }
+
+  // Similar songs queue for a selected track (JioSaavn reco.getreco + language/mood fallback)
+  if (action === 'suggestions') {
+    const pid = String(params.id || '').trim();
+    const lang = params.lang || 'hindi';
+    const mood = params.mood || 'chill';
+    try {
+      if (pid) {
+        const data = await fetchJson({
+          __call: 'reco.getreco',
+          api_version: '4',
+          _format: 'json',
+          _marker: '0',
+          ctx: 'web6dot0',
+          pid,
+          language: lang,
+        });
+        const arr = Array.isArray(data) ? data : data?.results || data?.songs || [];
+        const songs = arr.map(mapSong).filter((s) => s && s.id !== pid);
+        if (songs.length) return { ok: true, songs };
+      }
+    } catch {}
+    const fb = await apiMusic('search', { q: `${lang} ${mood} songs`, n: 20 });
+    return { ok: true, songs: (fb.songs || []).filter((s) => s.id !== pid) };
   }
 
   return { ok: false, error: 'Unknown action' };

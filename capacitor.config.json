@@ -8,7 +8,7 @@
     }
   },
   "android": {
-    "backgroundColor": "#0a0b14",
+    "backgroundColor": "#090b0a",
     "allowMixedContent": true
   }
 }

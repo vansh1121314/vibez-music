@@ -20,14 +20,14 @@ import SongVisual from './components/SongVisual.jsx';
 const LAST_PLAY_KEY = 'vibez_last_playback';
 
 const GENRES = [
-  { name: 'Bollywood', query: 'Bollywood latest hits', tone: 'bg-[#1c1626]' },
-  { name: 'Hip-Hop / Rap', query: 'Indian hip hop rap hits', tone: 'bg-[#17192c]' },
-  { name: 'Punjabi', query: 'Punjabi top songs', tone: 'bg-[#211a24]' },
-  { name: 'Pop', query: 'English pop hits', tone: 'bg-[#1e172a]' },
-  { name: 'Lo-Fi & Chill', query: 'Lofi chill hindi beats', tone: 'bg-[#141e29]' },
-  { name: 'Workout', query: 'Workout energy songs', tone: 'bg-[#231823]' },
-  { name: 'Romantic', query: 'Romantic hindi songs', tone: 'bg-[#241626]' },
-  { name: 'Devotional', query: 'Devotional bhakti songs', tone: 'bg-[#1d1c26]' },
+  { name: 'Bollywood', query: 'Bollywood latest hits', tone: 'bg-[#1a1f1c]' },
+  { name: 'Hip-Hop / Rap', query: 'Indian hip hop rap hits', tone: 'bg-[#171c1b]' },
+  { name: 'Punjabi', query: 'Punjabi top songs', tone: 'bg-[#1f1e18]' },
+  { name: 'Pop', query: 'English pop hits', tone: 'bg-[#181f1e]' },
+  { name: 'Lo-Fi & Chill', query: 'Lofi chill hindi beats', tone: 'bg-[#131e1b]' },
+  { name: 'Workout', query: 'Workout energy songs', tone: 'bg-[#1e1b18]' },
+  { name: 'Romantic', query: 'Romantic hindi songs', tone: 'bg-[#1f191c]' },
+  { name: 'Devotional', query: 'Devotional bhakti songs', tone: 'bg-[#1c1d17]' },
 ];
 
 const LANGUAGES = ['Hindi', 'English', 'Punjabi', 'Tamil', 'Telugu', 'Gujarati'];
@@ -39,6 +39,13 @@ const fmt = (s = 0) => {
   const sec = Math.floor(s % 60);
   return `${m}:${String(sec).padStart(2, '0')}`;
 };
+
+// Strictly last 90 days using real releaseDate
+const ageDays = (s) => (Date.now() - Date.parse(s.releaseDate)) / 86400000;
+const filterFresh90Days = (songs = []) =>
+  songs
+    .filter((s) => s.releaseDate && Number.isFinite(Date.parse(s.releaseDate)) && ageDays(s) >= 0 && ageDays(s) <= 90)
+    .sort((a, b) => ageDays(a) - ageDays(b));
 
 const loadLastPlayback = () => {
   try {
@@ -133,7 +140,24 @@ const SongRowSkeleton = () => (
 );
 
 export default function App() {
-  const [tab, setTab] = useState('home');
+  // Unified screen history state (Back button returns to previous tab/player/lyrics)
+  const [screen, setScreen] = useState({ tab: 'home', player: false, lyrics: false });
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+
+  const go = useCallback((change) => {
+    const next = { ...screenRef.current, ...change };
+    if (
+      next.tab === screenRef.current.tab &&
+      next.player === screenRef.current.player &&
+      next.lyrics === screenRef.current.lyrics
+    ) {
+      return;
+    }
+    window.history.pushState(next, '');
+    setScreen(next);
+  }, []);
+
   const [query, setQuery] = useState('');
   const [suggestions, setSuggestions] = useState([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -159,7 +183,7 @@ export default function App() {
   const [pickLangs, setPickLangs] = useState(brain.prefs?.languages || []);
   const [pickArtists, setPickArtists] = useState(brain.prefs?.artists || []);
 
-  // Restore last song & position (paused) on app reopen
+  // Restore last song & position (paused) on reopen
   const restored = useMemo(() => loadLastPlayback(), []);
   const [queue, setQueue] = useState(() => restored?.queue || []);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -181,28 +205,88 @@ export default function App() {
   const volumeRef = useRef(volume);
   const mutedRef = useRef(muted);
 
-  // Full-Screen Player, Synced Lyrics & Sing Mic
-  const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
-  const [mobileLyricsOpen, setMobileLyricsOpen] = useState(false);
+  // Lyrics & Direct Sing Mic
   const [lyrics, setLyrics] = useState({ synced: [], plain: '' });
   const [lyricsLoading, setLyricsLoading] = useState(false);
-
-  const [singActive, setSingActive] = useState(false);
+  const [singing, setSinging] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
-  const [micMonitor, setMicMonitor] = useState(false);
   const [micError, setMicError] = useState('');
-  const [backingDuck, setBackingDuck] = useState(0.55);
 
   const audioRef = useRef(null);
+  const micStreamRef = useRef(null);
+  const micAudioRef = useRef({ ctx: null, raf: null });
   const searchInputRef = useRef(null);
   const searchReqRef = useRef(0);
   const activeLyricRef = useRef(null);
   const prevTrackRef = useRef({ song: restored?.song || null, time: Number(restored?.time) || 0, dur: Number(restored?.song?.duration) || 0 });
   const pendingSeekRef = useRef(Number(restored?.time) || 0);
   const lastSaveRef = useRef(0);
-  const micNodesRef = useRef({ stream: null, ctx: null, gain: null, raf: null });
 
-  // Hydrate restored audio element ONCE on mount (paused, at saved position)
+  const stopMic = useCallback(() => {
+    if (micAudioRef.current.raf) cancelAnimationFrame(micAudioRef.current.raf);
+    if (micAudioRef.current.ctx) micAudioRef.current.ctx.close().catch(() => {});
+    micAudioRef.current = { ctx: null, raf: null };
+    if (micStreamRef.current) {
+      micStreamRef.current.getTracks().forEach((t) => t.stop());
+      micStreamRef.current = null;
+    }
+    setSinging(false);
+    setMicLevel(0);
+  }, []);
+
+  // Direct Sing Mic tap handler (calls getUserMedia synchronously on user gesture)
+  const handleSingMicTap = async () => {
+    if (singing) {
+      stopMic();
+      return;
+    }
+    setMicError('');
+    try {
+      micStreamRef.current = await navigator.mediaDevices.getUserMedia({ audio: true });
+      setSinging(true);
+      if (!screenRef.current.lyrics) go({ lyrics: true });
+
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        const ctx = new AudioCtx();
+        const src = ctx.createMediaStreamSource(micStreamRef.current);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        const data = new Uint8Array(analyser.frequencyBinCount);
+        const tick = () => {
+          analyser.getByteTimeDomainData(data);
+          let sum = 0;
+          for (let i = 0; i < data.length; i++) {
+            const v = (data[i] - 128) / 128;
+            sum += v * v;
+          }
+          setMicLevel(Math.min(100, Math.round(Math.sqrt(sum / data.length) * 320)));
+          micAudioRef.current.raf = requestAnimationFrame(tick);
+        };
+        micAudioRef.current = { ctx, raf: requestAnimationFrame(tick) };
+      } catch {}
+    } catch {
+      setMicError('Mic blocked. Turn it on in site settings, then tap again.');
+    }
+  };
+
+  useEffect(() => () => stopMic(), [stopMic]);
+
+  // History popstate listener for Back button
+  useEffect(() => {
+    window.history.replaceState(screenRef.current, '');
+    const back = (e) => {
+      if (e.state) {
+        setScreen(e.state);
+        if (!e.state.player) stopMic();
+      }
+    };
+    window.addEventListener('popstate', back);
+    return () => window.removeEventListener('popstate', back);
+  }, [stopMic]);
+
+  // Hydrate restored audio element ONCE on mount (paused)
   useEffect(() => {
     const a = audioRef.current;
     if (a && restored?.song?.streamUrl && !a.src) {
@@ -222,79 +306,12 @@ export default function App() {
     } catch {}
   }, []);
 
-  const stopSingMic = useCallback(() => {
-    const n = micNodesRef.current;
-    if (n.raf) cancelAnimationFrame(n.raf);
-    if (n.stream) n.stream.getTracks().forEach((t) => t.stop());
-    if (n.ctx) n.ctx.close().catch(() => {});
-    micNodesRef.current = { stream: null, ctx: null, gain: null, raf: null };
-    setSingActive(false);
-    setMicLevel(0);
-    setMicError('');
-  }, []);
-
-  const startSingMic = async () => {
-    if (singActive) {
-      stopSingMic();
-      return;
-    }
-    setMicError('');
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      const ctx = new AudioCtx();
-      const source = ctx.createMediaStreamSource(stream);
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 256;
-      const gain = ctx.createGain();
-      gain.gain.value = micMonitor ? 0.85 : 0;
-
-      source.connect(analyser);
-      source.connect(gain);
-      gain.connect(ctx.destination);
-
-      const data = new Uint8Array(analyser.frequencyBinCount);
-      const tick = () => {
-        analyser.getByteTimeDomainData(data);
-        let sum = 0;
-        for (let i = 0; i < data.length; i++) {
-          const v = (data[i] - 128) / 128;
-          sum += v * v;
-        }
-        const rms = Math.sqrt(sum / data.length);
-        setMicLevel(Math.min(100, Math.round(rms * 320)));
-        micNodesRef.current.raf = requestAnimationFrame(tick);
-      };
-      micNodesRef.current = { stream, ctx, gain, raf: requestAnimationFrame(tick) };
-      setSingActive(true);
-      setMobileLyricsOpen(true);
-    } catch {
-      setMicError('Allow microphone permission to sing along.');
-    }
-  };
-
-  useEffect(() => {
-    if (micNodesRef.current.gain) {
-      micNodesRef.current.gain.gain.value = micMonitor ? 0.85 : 0;
-    }
-  }, [micMonitor]);
-
-  useEffect(() => () => stopSingMic(), [stopSingMic]);
-
-  const effectiveVolume = useCallback(() => {
-    if (mutedRef.current) return 0;
-    const base = Math.max(0.05, volumeRef.current || 1);
-    return singActive ? Math.max(0.05, base * backingDuck) : base;
-  }, [singActive, backingDuck]);
-
   const enforceAudioVolume = useCallback(() => {
     const a = audioRef.current;
     if (!a) return;
     a.muted = mutedRef.current;
-    a.volume = effectiveVolume();
-  }, [effectiveVolume]);
+    a.volume = mutedRef.current ? 0 : Math.max(0.05, volumeRef.current || 1);
+  }, []);
 
   useEffect(() => {
     volumeRef.current = volume;
@@ -317,21 +334,6 @@ export default function App() {
     return () => window.removeEventListener('click', close);
   }, []);
 
-  // Back button closes FullPlayer first (never restarts audio)
-  useEffect(() => {
-    if (nowPlayingOpen) {
-      window.history.pushState({ vibezPlayer: true }, '');
-    }
-    const onPop = () => {
-      if (nowPlayingOpen) {
-        setNowPlayingOpen(false);
-        stopSingMic();
-      }
-    };
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, [nowPlayingOpen, stopSingMic]);
-
   const loadHomeFeeds = useCallback(async (currentBrain = brain) => {
     setLoading(true);
     const scorer = makeTasteScorer(currentBrain);
@@ -341,14 +343,17 @@ export default function App() {
         apiMusic('trending', { lang: sum.topLanguage || 'hindi' }),
         sum.topArtist ? apiMusic('search', { q: sum.topArtist, n: 15 }) : Promise.resolve({ songs: [] }),
       ]);
-      const fresh = enforceDiversity(rankSongs(trendRes?.songs || [], '', scorer));
-      setNewReleases(fresh);
+      const dedupedTrend = enforceDiversity(rankSongs(trendRes?.songs || [], '', scorer));
+
+      // Strict 90-day real releaseDate filter for New releases
+      const fresh90 = filterFresh90Days(dedupedTrend);
+      setNewReleases(fresh90);
 
       const recentIds = new Set((sum.recentSongs || []).slice(0, 5).map((s) => s.id));
       const familiar = rankSongs(seedRes?.songs || [], '', scorer).filter((s) => !recentIds.has(s.id));
-      const discovery = fresh.filter((s) => !recentIds.has(s.id) && !familiar.some((f) => f.id === s.id));
+      const discovery = dedupedTrend.filter((s) => !recentIds.has(s.id) && !familiar.some((f) => f.id === s.id));
       const mixed = enforceDiversity([...familiar.slice(0, 7), ...discovery.slice(0, 3)]);
-      setMadeForYou(mixed.length ? mixed : fresh.slice(0, 10));
+      setMadeForYou(mixed.length ? mixed : dedupedTrend.slice(0, 10));
     } catch {}
     setLoading(false);
   }, []);
@@ -358,7 +363,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (tab !== 'search' || Object.keys(genreArt).length) return;
+    if (screen.tab !== 'search' || Object.keys(genreArt).length) return;
     GENRES.forEach((g) => {
       apiMusic('search', { q: g.query, n: 3 }).then((res) => {
         if (res?.songs?.[0]?.image) {
@@ -366,7 +371,7 @@ export default function App() {
         }
       }).catch(() => {});
     });
-  }, [tab]);
+  }, [screen.tab]);
 
   // 400ms debounced search with stale-reply cancellation
   useEffect(() => {
@@ -382,21 +387,21 @@ export default function App() {
     const reqId = ++searchReqRef.current;
     const timer = setTimeout(async () => {
       try {
-        if (tab === 'search') setLoading(true);
+        if (screenRef.current.tab === 'search') setLoading(true);
         const { artist, songs } = await searchMusic(q, tasteScorer);
         if (reqId !== searchReqRef.current) return;
         setSuggestions(songs.slice(0, 5));
-        if (tab === 'search') {
+        if (screenRef.current.tab === 'search') {
           setMatchedArtist(artist);
           setSearchResults(songs);
           setLoading(false);
         }
       } catch {
-        if (reqId === searchReqRef.current && tab === 'search') setLoading(false);
+        if (reqId === searchReqRef.current && screenRef.current.tab === 'search') setLoading(false);
       }
     }, 400);
     return () => clearTimeout(timer);
-  }, [query, tab]);
+  }, [query, screen.tab]);
 
   useEffect(() => {
     if (!current?.id) return;
@@ -424,9 +429,8 @@ export default function App() {
     if (activeLyricRef.current) {
       activeLyricRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
-  }, [activeLyricIdx, nowPlayingOpen, mobileLyricsOpen]);
+  }, [activeLyricIdx, screen.player, screen.lyrics]);
 
-  // ONLY called when user explicitly selects a song to play
   const playSong = useCallback((song, list = null, opts = {}) => {
     if (!song?.streamUrl) return;
     setPlayError('');
@@ -435,13 +439,12 @@ export default function App() {
     const a = audioRef.current;
     const isSameLoaded = current?.id === song.id && a && a.src === song.streamUrl;
 
-    // If user taps the exact same song already playing/paused, toggle instead of restarting unless forced
     if (isSameLoaded && !opts.forceRestart) {
       if (a.paused) {
         enforceAudioVolume();
         a.play().then(() => setPlaying(true)).catch(() => setPlayError("Couldn't play this track."));
       } else {
-        setNowPlayingOpen(true);
+        go({ player: true });
       }
       return;
     }
@@ -451,15 +454,37 @@ export default function App() {
       recordInteraction(prevTrackRef.current.song, prevTrackRef.current.time, prevTrackRef.current.dur);
     }
 
-    const nextQueue = list?.length ? enforceDiversity(rankSongs(list, '', tasteScorer)) : queue;
-    if (list?.length) setQueue(nextQueue);
+    // After a search tap: play that song, then queue similar songs in the same language & mood
+    if (opts.fromSearch) {
+      setQueue([song]);
+      persistPlayback(song, 0, [song]);
+      apiMusic('suggestions', { id: song.id, lang: song.language, mood: song.mood })
+        .then((res) => {
+          const similar = enforceDiversity(
+            rankSongs(
+              (res?.songs || []).filter((x) => x.id !== song.id),
+              '',
+              tasteScorer
+            )
+          );
+          if (similar.length) {
+            const nextQ = [song, ...similar.slice(0, 20)];
+            setQueue(nextQ);
+            persistPlayback(song, 0, nextQ);
+          }
+        })
+        .catch(() => {});
+    } else if (list?.length) {
+      const dedupedQueue = enforceDiversity(rankSongs(list, '', tasteScorer));
+      setQueue(dedupedQueue);
+      persistPlayback(song, 0, dedupedQueue);
+    }
 
     setCurrent(song);
     setCurrentTime(0);
     setDuration(song.duration || 0);
     setBrain(recordPlay(song, { fromSearch: Boolean(opts.fromSearch), isReplay }));
     prevTrackRef.current = { song, time: 0, dur: song.duration || 0 };
-    persistPlayback(song, 0, nextQueue);
 
     if (a) {
       enforceAudioVolume();
@@ -476,7 +501,7 @@ export default function App() {
           setPlayError("Couldn't play this track.");
         });
     }
-  }, [current?.id, queue, enforceAudioVolume, tasteScorer, persistPlayback]);
+  }, [current?.id, enforceAudioVolume, tasteScorer, persistPlayback, go]);
 
   const togglePlay = useCallback(() => {
     const a = audioRef.current;
@@ -499,7 +524,7 @@ export default function App() {
   }, [current, queue, enforceAudioVolume, persistPlayback]);
 
   const playNext = useCallback(() => {
-    const list = queue.length ? queue : newReleases;
+    const list = queue.length ? queue : madeForYou;
     if (!list.length || !current) return;
     if (shuffle) {
       playSong(list[Math.floor(Math.random() * list.length)], list, { forceRestart: true });
@@ -507,7 +532,7 @@ export default function App() {
     }
     const idx = list.findIndex((s) => s.id === current.id);
     playSong(list[(idx + 1) % list.length], list, { forceRestart: true });
-  }, [queue, newReleases, current, shuffle, playSong]);
+  }, [queue, madeForYou, current, shuffle, playSong]);
 
   const playPrev = useCallback(() => {
     const a = audioRef.current;
@@ -516,11 +541,11 @@ export default function App() {
       setCurrentTime(0);
       return;
     }
-    const list = queue.length ? queue : newReleases;
+    const list = queue.length ? queue : madeForYou;
     if (!list.length || !current) return;
     const idx = list.findIndex((s) => s.id === current.id);
     playSong(list[(idx - 1 + list.length) % list.length], list, { forceRestart: true });
-  }, [queue, newReleases, current, playSong]);
+  }, [queue, madeForYou, current, playSong]);
 
   // Laptop Keyboard Shortcuts
   useEffect(() => {
@@ -535,8 +560,8 @@ export default function App() {
         togglePlay();
       } else if (e.key === '/') {
         e.preventDefault();
-        setTab('search');
-        setTimeout(() => searchInputRef.current?.focus(), 50);
+        go({ tab: 'search', player: false, lyrics: false });
+        setTimeout(() => searchInputRef.current?.focus(), 60);
       } else if (e.key === 'ArrowRight' && audioRef.current) {
         audioRef.current.currentTime = Math.min(duration || 0, audioRef.current.currentTime + 5);
       } else if (e.key === 'ArrowLeft' && audioRef.current) {
@@ -545,7 +570,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [togglePlay, duration]);
+  }, [togglePlay, duration, go]);
 
   // Media Session API
   useEffect(() => {
@@ -574,7 +599,7 @@ export default function App() {
     const reqId = ++searchReqRef.current;
     setShowSuggestions(false);
     setActiveGenre('');
-    setTab('search');
+    go({ tab: 'search', player: false, lyrics: false });
     setLoading(true);
     try {
       const { artist, songs } = await searchMusic(q, tasteScorer);
@@ -640,29 +665,29 @@ export default function App() {
       onClick={() => playSong(song, list, { fromSearch })}
       onContextMenu={(e) => openContextMenu(e, song)}
       className={
-        'group flex items-center gap-3.5 px-3 min-h-[56px] rounded-xl cursor-pointer transition ' +
-        (current?.id === song.id ? 'bg-white/[0.08]' : 'hover:bg-white/[0.05]')
+        'song-row group flex items-center gap-3.5 px-3 min-h-[56px] rounded-xl cursor-pointer transition ' +
+        (current?.id === song.id ? 'bg-[#1ed760]/15' : 'hover:bg-white/[0.05]')
       }
     >
-      <img src={song.image} alt={song.title} className="w-11 h-11 rounded-lg object-cover shrink-0 bg-[#181a2c]" />
+      <img src={song.image} alt={song.title} className="w-11 h-11 rounded-lg object-cover shrink-0 bg-[#141916]" />
       <div className="flex-1 min-w-0">
-        <p className={'text-[15px] font-medium truncate ' + (current?.id === song.id ? 'text-[#9b6bff]' : 'text-[#eef0ff]')}>
+        <p className={'song-title-unwrap text-[15px] font-medium truncate ' + (current?.id === song.id ? 'text-[#1ed760]' : 'text-[#eef3f0]')}>
           {song.title}
         </p>
-        <p className="text-[13px] text-[#9a9db8] truncate">{song.artist}</p>
+        <p className="text-[13px] text-[#8f9b94] truncate">{song.artist}</p>
       </div>
       <button
         onClick={(e) => handleLike(song, e)}
         aria-label="Like"
-        className={'min-w-[44px] min-h-[44px] flex items-center justify-center transition ' + (isLiked(song.id) ? 'text-[#ff6ec7]' : 'text-[#6c708c] hover:text-[#eef0ff]')}
+        className={'min-w-[44px] min-h-[44px] flex items-center justify-center transition ' + (isLiked(song.id) ? 'text-[#1ed760]' : 'text-[#6c7670] hover:text-white')}
       >
         <IconHeart filled={isLiked(song.id)} />
       </button>
-      <span className="hidden sm:inline text-xs text-[#7c809e] w-10 text-right">{fmt(song.duration)}</span>
+      <span className="hidden sm:inline text-xs text-[#7c8780] w-10 text-right">{fmt(song.duration)}</span>
       <button
         onClick={(e) => openContextMenu(e, song)}
         aria-label="More options"
-        className="min-w-[40px] min-h-[44px] flex items-center justify-center text-[#7c809e] hover:text-white"
+        className="min-w-[40px] min-h-[44px] flex items-center justify-center text-[#7c8780] hover:text-white"
       >
         <IconMore />
       </button>
@@ -670,8 +695,8 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-[#0a0b14] text-[#eef0ff] flex flex-col md:flex-row text-[15px]">
-      {/* SINGLE PERSISTENT AUDIO ELEMENT (never unmounts, never has changing key) */}
+    <div className="min-h-screen bg-[#090b0a] text-[#eef3f0] text-[15px]">
+      {/* SINGLE PERSISTENT AUDIO ELEMENT */}
       <audio
         ref={audioRef}
         preload="auto"
@@ -723,7 +748,7 @@ export default function App() {
       />
 
       {/* Desktop Left Sidebar */}
-      <aside className="hidden md:flex md:w-60 bg-[#0d0f1c] border-r border-white/5 flex-col p-5 gap-6 shrink-0 pb-28">
+      <aside className="hidden md:flex fixed top-0 left-0 bottom-0 w-60 z-30 bg-[#0c0f0d] border-r border-white/5 flex-col p-5 gap-6 pb-28">
         <div className="flex items-center gap-2.5 px-2">
           <img src="/logo.svg" alt="VibeZ" className="w-8 h-8 rounded-lg" />
           <span className="text-xl font-bold tracking-tight">VibeZ</span>
@@ -737,10 +762,10 @@ export default function App() {
           ].map(({ id, label, Icon }) => (
             <button
               key={id}
-              onClick={() => { setTab(id); setActiveGenre(''); }}
+              onClick={() => { go({ tab: id, player: false, lyrics: false }); setActiveGenre(''); }}
               className={
                 'flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[15px] font-medium transition ' +
-                (tab === id ? 'bg-white/10 text-white' : 'text-[#9a9db8] hover:text-white hover:bg-white/5')
+                (screen.tab === id ? 'bg-white/10 text-[#1ed760]' : 'text-[#8f9b94] hover:text-white hover:bg-white/5')
               }
             >
               <Icon className="w-4 h-4" /> {label}
@@ -749,400 +774,390 @@ export default function App() {
         </nav>
 
         <div className="mt-auto p-3.5 rounded-2xl bg-white/[0.03] border border-white/5">
-          <p className="text-[11px] uppercase tracking-wider text-[#9b6bff] font-semibold">Your taste</p>
-          <p className="text-sm text-[#eef0ff] mt-1 truncate">{summary.topArtist || 'Still learning'}</p>
-          <p className="text-xs text-[#9a9db8] mt-0.5">{summary.slotTitle}</p>
+          <p className="text-[11px] uppercase tracking-wider text-[#1ed760] font-semibold">Your taste</p>
+          <p className="text-sm text-[#eef3f0] mt-1 truncate">{summary.topArtist || 'Still learning'}</p>
+          <p className="text-xs text-[#8f9b94] mt-0.5">{summary.slotTitle}</p>
         </div>
       </aside>
 
-      {/* Main Content */}
-      <main className="flex-1 overflow-y-auto main-scroll">
-        {/* Header: Logo Mark + Search Bar ONLY (Settings moved to Library) */}
-        <header className="app-header sticky top-0 z-20 border-b border-white/5">
-          <img
-            src="/logo.svg"
-            alt="VibeZ"
-            onClick={() => { setTab('home'); setActiveGenre(''); }}
-            className="w-9 h-9 rounded-xl shrink-0 cursor-pointer md:hidden"
-          />
+      {/* Fixed Header: Logo mark + Search bar ONLY */}
+      <header className="app-header">
+        <img
+          src="/logo.svg"
+          alt="VibeZ"
+          onClick={() => { go({ tab: 'home', player: false, lyrics: false }); setActiveGenre(''); }}
+          className="w-9 h-9 rounded-xl shrink-0 cursor-pointer md:hidden"
+        />
+        <div className="relative flex-1 max-w-xl">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              runSearch(query);
+            }}
+            className="flex items-center"
+          >
+            <input
+              ref={searchInputRef}
+              type="text"
+              value={query}
+              onFocus={() => setShowSuggestions(true)}
+              onBlur={() => setTimeout(() => setShowSuggestions(false), 180)}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search songs, albums, artists..."
+              className="search"
+            />
+          </form>
 
-          <div className="relative flex-1 max-w-xl">
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                runSearch(query);
-              }}
-              className="flex items-center"
-            >
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={query}
-                onFocus={() => setShowSuggestions(true)}
-                onBlur={() => setTimeout(() => setShowSuggestions(false), 180)}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search songs, albums, artists..."
-                className="search"
-              />
-            </form>
-
-            {showSuggestions && suggestions.length > 0 && (
-              <div className="absolute left-0 right-0 top-12 bg-[#141628] border border-white/10 rounded-2xl shadow-2xl overflow-hidden z-40">
-                {suggestions.map((s) => (
-                  <button
-                    key={s.id}
-                    onMouseDown={() => {
-                      setQuery(s.title);
-                      runSearch(s.title);
-                    }}
-                    className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-white/10 transition"
-                  >
-                    <img src={s.image} alt="" className="w-9 h-9 rounded object-cover" />
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium truncate">{s.title}</p>
-                      <p className="text-xs text-[#9a9db8] truncate">{s.artist}</p>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </header>
-
-        {/* Playback Error Banner */}
-        {playError && current && (
-          <div className="mx-4 md:mx-8 mt-4 px-4 py-3 rounded-xl bg-red-950/60 border border-red-500/30 flex items-center justify-between text-sm">
-            <span className="text-red-200">{playError}</span>
-            <button
-              onClick={() => playSong(current, queue, { forceRestart: true })}
-              className="px-3.5 py-1.5 rounded-full bg-white text-black text-xs font-bold"
-            >
-              Retry
-            </button>
-          </div>
-        )}
-
-        <div className="px-4 md:px-8 py-5 space-y-8">
-          {/* HOME TAB */}
-          {tab === 'home' && (
-            <>
-              {loading && !heroTrack ? (
-                <div className="space-y-2">
-                  {[1, 2, 3, 4, 5].map((n) => <SongRowSkeleton key={n} />)}
-                </div>
-              ) : heroTrack && (
-                <section className="relative overflow-hidden rounded-3xl border border-white/10 bg-[#141628] p-5 md:p-7">
-                  <div
-                    className="absolute inset-0 bg-cover bg-center opacity-20 blur-3xl scale-125 pointer-events-none"
-                    style={{ backgroundImage: `url(${heroTrack.image})` }}
-                  />
-                  <div className="relative z-10 flex flex-col sm:flex-row gap-5 items-center sm:items-end">
-                    <img
-                      src={heroTrack.image}
-                      alt={heroTrack.title}
-                      className="w-40 h-40 md:w-48 md:h-48 rounded-2xl object-cover shadow-2xl shrink-0"
-                    />
-                    <div className="flex-1 text-center sm:text-left min-w-0 w-full">
-                      <p className="text-xs font-semibold uppercase tracking-wider text-[#9b6bff] mb-1">
-                        {summary.slotTitle}
-                      </p>
-                      <h1 className="text-2xl md:text-4xl font-extrabold tracking-tight truncate">{heroTrack.title}</h1>
-                      <p className="text-sm text-[#9a9db8] mt-1 truncate">{heroTrack.artist} &bull; {heroTrack.album}</p>
-                      <div className="flex items-center justify-center sm:justify-start gap-3 mt-4">
-                        <button
-                          onClick={() => playSong(heroTrack, madeForYou)}
-                          className="min-h-[48px] px-7 rounded-full bg-white text-black font-bold text-sm hover:opacity-90 transition flex items-center gap-2"
-                        >
-                          <IconPlay className="w-4 h-4" /> Play
-                        </button>
-                        <button
-                          onClick={(e) => handleLike(heroTrack, e)}
-                          className={'min-h-[48px] min-w-[48px] rounded-full bg-white/10 flex items-center justify-center ' + (isLiked(heroTrack.id) ? 'text-[#ff6ec7]' : 'text-[#9a9db8]')}
-                        >
-                          <IconHeart filled={isLiked(heroTrack.id)} className="w-5 h-5" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </section>
-              )}
-
-              {summary.recentSongs.length > 0 && (
-                <section>
-                  <h2 className="text-xl font-bold mb-3">Continue listening</h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-1">
-                    {summary.recentSongs.slice(0, 6).map((s) => (
-                      <SongRow key={s.id} song={s} list={summary.recentSongs} />
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              <section>
-                <div className="mb-3">
-                  <h2 className="text-xl font-bold">Made for you</h2>
-                  <p className="text-xs text-[#9a9db8] mt-0.5">{summary.reason}</p>
-                </div>
-                {loading && !madeForYou.length ? (
-                  <div className="space-y-2">{[1, 2, 3, 4].map((n) => <SongRowSkeleton key={n} />)}</div>
-                ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-                    {madeForYou.slice(0, 10).map((s) => (
-                      <div
-                        key={s.id}
-                        onClick={() => playSong(s, madeForYou)}
-                        onContextMenu={(e) => openContextMenu(e, s)}
-                        className="bg-white/[0.03] hover:bg-white/[0.07] p-3 rounded-2xl cursor-pointer transition border border-white/5"
-                      >
-                        <img src={s.image} alt={s.title} className="w-full aspect-square rounded-xl object-cover mb-2.5 bg-[#181a2c]" />
-                        <p className="text-[15px] font-semibold truncate">{s.title}</p>
-                        <p className="text-xs text-[#9a9db8] truncate mt-0.5">{s.artist}</p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              <section>
-                <h2 className="text-xl font-bold mb-3">New releases</h2>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
-                  {newReleases.slice(0, 10).map((s) => (
-                    <div
-                      key={s.id}
-                      onClick={() => playSong(s, newReleases)}
-                      onContextMenu={(e) => openContextMenu(e, s)}
-                      className="bg-white/[0.03] hover:bg-white/[0.07] p-3 rounded-2xl cursor-pointer transition border border-white/5"
-                    >
-                      <img src={s.image} alt={s.title} className="w-full aspect-square rounded-xl object-cover mb-2.5 bg-[#181a2c]" />
-                      <p className="text-[15px] font-semibold truncate">{s.title}</p>
-                      <p className="text-xs text-[#9a9db8] truncate mt-0.5">{s.artist}</p>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              {summary.likedSongs.length > 0 && (
-                <section>
-                  <h2 className="text-xl font-bold mb-3">Recently liked</h2>
-                  <div className="space-y-1">
-                    {summary.likedSongs.slice(0, 6).map((s) => (
-                      <SongRow key={s.id} song={s} list={summary.likedSongs} />
-                    ))}
-                  </div>
-                </section>
-              )}
-            </>
-          )}
-
-          {/* SEARCH & BROWSE TAB */}
-          {tab === 'search' && (
-            <div className="space-y-7">
-              {activeGenre ? (
-                <section>
-                  <div className="flex items-center gap-3 mb-4">
-                    <button
-                      onClick={() => setActiveGenre('')}
-                      className="min-h-[40px] px-4 rounded-full bg-white/10 text-xs font-semibold hover:bg-white/20"
-                    >
-                      &larr; Browse
-                    </button>
-                    <h2 className="text-2xl font-bold">{activeGenre}</h2>
-                  </div>
-                  {loading ? (
-                    <div className="space-y-2">{[1, 2, 3, 4, 5].map((n) => <SongRowSkeleton key={n} />)}</div>
-                  ) : (
-                    <div className="space-y-1">{genreSongs.map((s) => <SongRow key={s.id} song={s} list={genreSongs} />)}</div>
-                  )}
-                </section>
-              ) : query.trim() ? (
-                loading ? (
-                  <div className="space-y-2">{[1, 2, 3, 4, 5, 6].map((n) => <SongRowSkeleton key={n} />)}</div>
-                ) : searchResults.length === 0 ? (
-                  <div className="text-center py-14 text-[#9a9db8]">
-                    <p className="text-lg font-semibold text-white">No results for &quot;{query}&quot;</p>
-                    <p className="text-sm mt-1">Check the spelling or try another artist or song name.</p>
-                  </div>
-                ) : (
-                  <div className="space-y-7">
-                    {/* Mobile Compact Top Result Row */}
-                    <div className="md:hidden">
-                      <h2 className="text-base font-bold mb-2">Top result</h2>
-                      {matchedArtist ? (
-                        <div
-                          onClick={() => searchResults[0] && playSong(searchResults[0], searchResults, { fromSearch: true })}
-                          className="flex items-center gap-3.5 p-3 rounded-2xl bg-white/[0.06] border border-white/10"
-                        >
-                          <img src={matchedArtist.image || searchResults[0]?.image} alt={matchedArtist.name} className="w-14 h-14 rounded-full object-cover shrink-0" />
-                          <div className="flex-1 min-w-0">
-                            <p className="text-base font-bold truncate">{matchedArtist.name}</p>
-                            <p className="text-xs text-[#9a9db8]">Artist</p>
-                          </div>
-                          <span className="px-3.5 py-2 rounded-full bg-white text-black text-xs font-bold shrink-0">Play</span>
-                        </div>
-                      ) : (
-                        <SongRow song={searchResults[0]} list={searchResults} fromSearch />
-                      )}
-                    </div>
-
-                    {/* Desktop Top Result + Top Songs */}
-                    <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
-                      <div className="hidden md:block md:col-span-5">
-                        <h2 className="text-lg font-bold mb-3">Top result</h2>
-                        {matchedArtist ? (
-                          <div
-                            onClick={() => searchResults[0] && playSong(searchResults[0], searchResults, { fromSearch: true })}
-                            className="p-5 rounded-2xl bg-white/[0.05] hover:bg-white/[0.09] transition cursor-pointer border border-white/5"
-                          >
-                            <img src={matchedArtist.image || searchResults[0]?.image} alt={matchedArtist.name} className="w-24 h-24 rounded-full object-cover mb-4 shadow-lg bg-[#181a2c]" />
-                            <p className="text-2xl font-bold truncate">{matchedArtist.name}</p>
-                            <div className="flex items-center justify-between mt-2">
-                              <span className="text-xs font-semibold uppercase tracking-wider px-2.5 py-1 rounded-full bg-white/10 text-zinc-200">Artist</span>
-                              <span className="px-4 py-1.5 rounded-full bg-white text-black text-xs font-bold">Play top songs</span>
-                            </div>
-                          </div>
-                        ) : (
-                          <div
-                            onClick={() => playSong(searchResults[0], searchResults, { fromSearch: true })}
-                            className="p-5 rounded-2xl bg-white/[0.05] hover:bg-white/[0.09] transition cursor-pointer border border-white/5"
-                          >
-                            <img src={searchResults[0].image} alt="" className="w-24 h-24 rounded-xl object-cover mb-4 shadow-lg" />
-                            <p className="text-2xl font-bold truncate">{searchResults[0].title}</p>
-                            <p className="text-sm text-[#9a9db8] mt-1 truncate">{searchResults[0].artist} &bull; {searchResults[0].album}</p>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="md:col-span-7">
-                        <h2 className="text-lg font-bold mb-2">Songs</h2>
-                        <div className="space-y-1">
-                          {searchResults.slice(0, 8).map((s) => (
-                            <SongRow key={s.id} song={s} list={searchResults} fromSearch />
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-
-                    {searchAlbums.length > 0 && (
-                      <section>
-                        <h2 className="text-lg font-bold mb-3">Albums</h2>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
-                          {searchAlbums.map((s) => (
-                            <div
-                              key={s.album}
-                              onClick={() => { setQuery(s.album); runSearch(s.album); }}
-                              className="bg-white/[0.03] hover:bg-white/[0.07] p-3 rounded-2xl cursor-pointer transition"
-                            >
-                              <img src={s.image} alt="" className="w-full aspect-square rounded-xl object-cover mb-2" />
-                              <p className="text-sm font-semibold truncate">{s.album}</p>
-                              <p className="text-xs text-[#9a9db8] truncate">{s.artist}</p>
-                            </div>
-                          ))}
-                        </div>
-                      </section>
-                    )}
-
-                    {searchArtists.length > 0 && (
-                      <section>
-                        <h2 className="text-lg font-bold mb-3">Artists</h2>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
-                          {searchArtists.map((a) => (
-                            <div
-                              key={a.name}
-                              onClick={() => { setQuery(a.name); runSearch(a.name); }}
-                              className="bg-white/[0.03] hover:bg-white/[0.07] p-3 rounded-2xl cursor-pointer text-center transition"
-                            >
-                              <img src={a.image} alt="" className="w-20 h-20 mx-auto rounded-full object-cover mb-2" />
-                              <p className="text-sm font-semibold truncate">{a.name}</p>
-                            </div>
-                          ))}
-                        </div>
-                      </section>
-                    )}
-                  </div>
-                )
-              ) : (
-                <section>
-                  <h2 className="text-xl font-bold mb-4">Browse genres</h2>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
-                    {GENRES.map((g) => (
-                      <button
-                        key={g.name}
-                        onClick={() => openGenre(g)}
-                        className={`relative overflow-hidden h-28 rounded-2xl p-4 text-left border border-white/5 hover:border-white/20 transition ${g.tone}`}
-                      >
-                        <span className="font-semibold text-[15px] text-white relative z-10">{g.name}</span>
-                        {genreArt[g.name] && (
-                          <img
-                            src={genreArt[g.name]}
-                            alt=""
-                            className="w-16 h-16 rounded-lg object-cover absolute -bottom-2 -right-2 rotate-12 shadow-lg opacity-85"
-                          />
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </section>
-              )}
-            </div>
-          )}
-
-          {/* LIBRARY TAB (Settings now lives here) */}
-          {tab === 'library' && (
-            <div className="space-y-8">
-              <div className="flex items-center justify-between">
-                <h1 className="text-2xl font-bold">Your Library</h1>
+          {showSuggestions && suggestions.length > 0 && (
+            <div className="absolute left-0 right-0 top-12 bg-[#121714] border border-white/10 rounded-2xl shadow-2xl overflow-hidden z-40">
+              {suggestions.map((s) => (
                 <button
-                  onClick={() => setSettingsOpen(true)}
-                  className="min-h-[44px] px-4 rounded-full bg-white/[0.07] border border-white/10 text-sm font-medium flex items-center gap-2 hover:bg-white/15"
+                  key={s.id}
+                  onMouseDown={() => {
+                    setQuery(s.title);
+                    runSearch(s.title);
+                  }}
+                  className="w-full flex items-center gap-3 px-4 py-2.5 text-left hover:bg-white/10 transition"
                 >
-                  <IconSettings className="w-4 h-4" /> Settings
-                </button>
-              </div>
-
-              <section>
-                <h2 className="text-lg font-bold mb-3">Liked Songs ({summary.likedSongs.length})</h2>
-                {summary.likedSongs.length === 0 ? (
-                  <p className="text-sm text-[#9a9db8]">Tap the heart on any song to save it here.</p>
-                ) : (
-                  <div className="space-y-1">{summary.likedSongs.map((s) => <SongRow key={s.id} song={s} list={summary.likedSongs} />)}</div>
-                )}
-              </section>
-
-              {summary.playlists.length > 0 && (
-                <section>
-                  <h2 className="text-lg font-bold mb-3">Playlists</h2>
-                  <div className="space-y-4">
-                    {summary.playlists.map((pl) => (
-                      <div key={pl.id} className="p-4 rounded-2xl bg-white/[0.03] border border-white/5">
-                        <p className="font-bold mb-2">{pl.name} ({pl.songs.length})</p>
-                        <div className="space-y-1">{pl.songs.map((s) => <SongRow key={s.id} song={s} list={pl.songs} />)}</div>
-                      </div>
-                    ))}
+                  <img src={s.image} alt="" className="w-9 h-9 rounded object-cover" />
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium truncate">{s.title}</p>
+                    <p className="text-xs text-[#8f9b94] truncate">{s.artist}</p>
                   </div>
-                </section>
-              )}
-
-              <section>
-                <h2 className="text-lg font-bold mb-3">Recently Played</h2>
-                <div className="space-y-1">{summary.recentSongs.map((s) => <SongRow key={s.id} song={s} list={summary.recentSongs} />)}</div>
-              </section>
+                </button>
+              ))}
             </div>
           )}
         </div>
-      </main>
+      </header>
+
+      {/* SMOOTH MOUNTED PAGES (Home, Search, Library stay mounted to preserve state & scroll) */}
+      <section className={`page ${screen.tab === 'home' ? 'show' : ''}`}>
+        <div className="px-4 md:px-8 py-4 space-y-8">
+          {playError && current && (
+            <div className="px-4 py-3 rounded-xl bg-red-950/60 border border-red-500/30 flex items-center justify-between text-sm">
+              <span className="text-red-200">{playError}</span>
+              <button onClick={() => playSong(current, queue, { forceRestart: true })} className="px-3.5 py-1.5 rounded-full bg-white text-black text-xs font-bold">
+                Retry
+              </button>
+            </div>
+          )}
+
+          {loading && !heroTrack ? (
+            <div className="space-y-2">{[1, 2, 3, 4, 5].map((n) => <SongRowSkeleton key={n} />)}</div>
+          ) : heroTrack && (
+            <section className="relative overflow-hidden rounded-3xl border border-white/10 bg-[#121714] p-5 md:p-7">
+              <div
+                className="absolute inset-0 bg-cover bg-center opacity-20 blur-2xl scale-110 pointer-events-none"
+                style={{ backgroundImage: `url(${heroTrack.image})` }}
+              />
+              <div className="relative z-10 flex flex-col sm:flex-row gap-5 items-center sm:items-end">
+                <img src={heroTrack.image} alt={heroTrack.title} className="w-40 h-40 md:w-48 md:h-48 rounded-2xl object-cover shadow-2xl shrink-0" />
+                <div className="flex-1 text-center sm:text-left min-w-0 w-full">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-[#1ed760] mb-1">{summary.slotTitle}</p>
+                  <h1 className="text-2xl md:text-4xl font-extrabold tracking-tight truncate">{heroTrack.title}</h1>
+                  <p className="text-sm text-[#8f9b94] mt-1 truncate">{heroTrack.artist} &bull; {heroTrack.album}</p>
+                  <div className="flex items-center justify-center sm:justify-start gap-3 mt-4">
+                    <button
+                      onClick={() => playSong(heroTrack, madeForYou)}
+                      className="min-h-[48px] px-7 rounded-full bg-[#1ed760] text-[#06140b] font-bold text-sm hover:opacity-90 transition flex items-center gap-2"
+                    >
+                      <IconPlay className="w-4 h-4" /> Play
+                    </button>
+                    <button
+                      onClick={(e) => handleLike(heroTrack, e)}
+                      className={'min-h-[48px] min-w-[48px] rounded-full bg-white/10 flex items-center justify-center ' + (isLiked(heroTrack.id) ? 'text-[#1ed760]' : 'text-[#8f9b94]')}
+                    >
+                      <IconHeart filled={isLiked(heroTrack.id)} className="w-5 h-5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {summary.recentSongs.length > 0 && (
+            <section>
+              <h2 className="text-xl font-bold mb-3">Continue listening</h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-1">
+                {summary.recentSongs.slice(0, 6).map((s) => (
+                  <SongRow key={s.id} song={s} list={summary.recentSongs} />
+                ))}
+              </div>
+            </section>
+          )}
+
+          <section>
+            <div className="mb-3">
+              <h2 className="text-xl font-bold">Made for you</h2>
+              <p className="text-xs text-[#8f9b94] mt-0.5">{summary.reason}</p>
+            </div>
+            {loading && !madeForYou.length ? (
+              <div className="space-y-2">{[1, 2, 3, 4].map((n) => <SongRowSkeleton key={n} />)}</div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+                {madeForYou.slice(0, 10).map((s) => (
+                  <div
+                    key={s.id}
+                    onClick={() => playSong(s, madeForYou)}
+                    onContextMenu={(e) => openContextMenu(e, s)}
+                    className="bg-white/[0.03] hover:bg-white/[0.07] p-3 rounded-2xl cursor-pointer transition border border-white/5"
+                  >
+                    <img src={s.image} alt={s.title} className="w-full aspect-square rounded-xl object-cover mb-2.5 bg-[#141916]" />
+                    <p className="text-[15px] font-semibold truncate">{s.title}</p>
+                    <p className="text-xs text-[#8f9b94] truncate mt-0.5">{s.artist}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section>
+            <div className="mb-3">
+              <h2 className="text-xl font-bold">New releases</h2>
+              <p className="text-xs text-[#8f9b94] mt-0.5">Released in the last 90 days</p>
+            </div>
+            {loading ? (
+              <div className="space-y-2">{[1, 2, 3].map((n) => <SongRowSkeleton key={n} />)}</div>
+            ) : newReleases.length === 0 ? (
+              <p className="text-sm text-[#8f9b94]">No dated releases found in the last 90 days right now.</p>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+                {newReleases.slice(0, 10).map((s) => (
+                  <div
+                    key={s.id}
+                    onClick={() => playSong(s, newReleases)}
+                    onContextMenu={(e) => openContextMenu(e, s)}
+                    className="bg-white/[0.03] hover:bg-white/[0.07] p-3 rounded-2xl cursor-pointer transition border border-white/5"
+                  >
+                    <img src={s.image} alt={s.title} className="w-full aspect-square rounded-xl object-cover mb-2.5 bg-[#141916]" />
+                    <p className="text-[15px] font-semibold truncate">{s.title}</p>
+                    <p className="text-xs text-[#8f9b94] truncate mt-0.5">{s.artist}</p>
+                    <p className="text-[11px] text-[#1ed760] mt-1">{s.releaseDate}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {summary.likedSongs.length > 0 && (
+            <section>
+              <h2 className="text-xl font-bold mb-3">Recently liked</h2>
+              <div className="space-y-1">
+                {summary.likedSongs.slice(0, 6).map((s) => (
+                  <SongRow key={s.id} song={s} list={summary.likedSongs} />
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      </section>
+
+      <section className={`page ${screen.tab === 'search' ? 'show' : ''}`}>
+        <div className="px-4 md:px-8 py-4 space-y-7">
+          {activeGenre ? (
+            <section>
+              <div className="flex items-center gap-3 mb-4">
+                <button
+                  onClick={() => setActiveGenre('')}
+                  className="min-h-[40px] px-4 rounded-full bg-white/10 text-xs font-semibold hover:bg-white/20"
+                >
+                  &larr; Browse
+                </button>
+                <h2 className="text-2xl font-bold">{activeGenre}</h2>
+              </div>
+              {loading ? (
+                <div className="space-y-2">{[1, 2, 3, 4, 5].map((n) => <SongRowSkeleton key={n} />)}</div>
+              ) : (
+                <div className="space-y-1">{genreSongs.map((s) => <SongRow key={s.id} song={s} list={genreSongs} />)}</div>
+              )}
+            </section>
+          ) : query.trim() ? (
+            loading ? (
+              <div className="space-y-2">{[1, 2, 3, 4, 5, 6].map((n) => <SongRowSkeleton key={n} />)}</div>
+            ) : searchResults.length === 0 ? (
+              <div className="text-center py-14 text-[#8f9b94]">
+                <p className="text-lg font-semibold text-white">No results for &quot;{query}&quot;</p>
+                <p className="text-sm mt-1">Check the spelling or try another artist or song name.</p>
+              </div>
+            ) : (
+              <div className="space-y-7">
+                {/* Mobile Compact Top Result */}
+                <div className="md:hidden">
+                  <h2 className="text-base font-bold mb-2">Top result</h2>
+                  {matchedArtist ? (
+                    <div
+                      onClick={() => searchResults[0] && playSong(searchResults[0], searchResults, { fromSearch: true })}
+                      className="flex items-center gap-3.5 p-3 rounded-2xl bg-white/[0.06] border border-white/10"
+                    >
+                      <img src={matchedArtist.image || searchResults[0]?.image} alt={matchedArtist.name} className="w-14 h-14 rounded-full object-cover shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-base font-bold truncate">{matchedArtist.name}</p>
+                        <p className="text-xs text-[#8f9b94]">Artist</p>
+                      </div>
+                      <span className="px-3.5 py-2 rounded-full bg-[#1ed760] text-[#06140b] text-xs font-bold shrink-0">Play</span>
+                    </div>
+                  ) : (
+                    <SongRow song={searchResults[0]} list={searchResults} fromSearch />
+                  )}
+                </div>
+
+                {/* Desktop Top Result + Top Songs */}
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
+                  <div className="hidden md:block md:col-span-5">
+                    <h2 className="text-lg font-bold mb-3">Top result</h2>
+                    {matchedArtist ? (
+                      <div
+                        onClick={() => searchResults[0] && playSong(searchResults[0], searchResults, { fromSearch: true })}
+                        className="p-5 rounded-2xl bg-white/[0.05] hover:bg-white/[0.09] transition cursor-pointer border border-white/5"
+                      >
+                        <img src={matchedArtist.image || searchResults[0]?.image} alt={matchedArtist.name} className="w-24 h-24 rounded-full object-cover mb-4 shadow-lg bg-[#141916]" />
+                        <p className="text-2xl font-bold truncate">{matchedArtist.name}</p>
+                        <div className="flex items-center justify-between mt-2">
+                          <span className="text-xs font-semibold uppercase tracking-wider px-2.5 py-1 rounded-full bg-white/10 text-zinc-200">Artist</span>
+                          <span className="px-4 py-1.5 rounded-full bg-[#1ed760] text-[#06140b] text-xs font-bold">Play top songs</span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div
+                        onClick={() => playSong(searchResults[0], searchResults, { fromSearch: true })}
+                        className="p-5 rounded-2xl bg-white/[0.05] hover:bg-white/[0.09] transition cursor-pointer border border-white/5"
+                      >
+                        <img src={searchResults[0].image} alt="" className="w-24 h-24 rounded-xl object-cover mb-4 shadow-lg" />
+                        <p className="text-2xl font-bold truncate">{searchResults[0].title}</p>
+                        <p className="text-sm text-[#8f9b94] mt-1 truncate">{searchResults[0].artist} &bull; {searchResults[0].album}</p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="md:col-span-7">
+                    <h2 className="text-lg font-bold mb-2">Songs</h2>
+                    <div className="space-y-1">
+                      {searchResults.slice(0, 8).map((s) => (
+                        <SongRow key={s.id} song={s} list={searchResults} fromSearch />
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {searchAlbums.length > 0 && (
+                  <section>
+                    <h2 className="text-lg font-bold mb-3">Albums</h2>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
+                      {searchAlbums.map((s) => (
+                        <div
+                          key={s.album}
+                          onClick={() => { setQuery(s.album); runSearch(s.album); }}
+                          className="bg-white/[0.03] hover:bg-white/[0.07] p-3 rounded-2xl cursor-pointer transition"
+                        >
+                          <img src={s.image} alt="" className="w-full aspect-square rounded-xl object-cover mb-2" />
+                          <p className="text-sm font-semibold truncate">{s.album}</p>
+                          <p className="text-xs text-[#8f9b94] truncate">{s.artist}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {searchArtists.length > 0 && (
+                  <section>
+                    <h2 className="text-lg font-bold mb-3">Artists</h2>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
+                      {searchArtists.map((a) => (
+                        <div
+                          key={a.name}
+                          onClick={() => { setQuery(a.name); runSearch(a.name); }}
+                          className="bg-white/[0.03] hover:bg-white/[0.07] p-3 rounded-2xl cursor-pointer text-center transition"
+                        >
+                          <img src={a.image} alt="" className="w-20 h-20 mx-auto rounded-full object-cover mb-2" />
+                          <p className="text-sm font-semibold truncate">{a.name}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+              </div>
+            )
+          ) : (
+            <section>
+              <h2 className="text-xl font-bold mb-4">Browse genres</h2>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3.5">
+                {GENRES.map((g) => (
+                  <button
+                    key={g.name}
+                    onClick={() => openGenre(g)}
+                    className={`relative overflow-hidden h-28 rounded-2xl p-4 text-left border border-white/5 hover:border-[#1ed760]/40 transition ${g.tone}`}
+                  >
+                    <span className="font-semibold text-[15px] text-white relative z-10">{g.name}</span>
+                    {genreArt[g.name] && (
+                      <img
+                        src={genreArt[g.name]}
+                        alt=""
+                        className="w-16 h-16 rounded-lg object-cover absolute -bottom-2 -right-2 rotate-12 shadow-lg opacity-85"
+                      />
+                    )}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      </section>
+
+      <section className={`page ${screen.tab === 'library' ? 'show' : ''}`}>
+        <div className="px-4 md:px-8 py-4 space-y-8">
+          <div className="flex items-center justify-between">
+            <h1 className="text-2xl font-bold">Your Library</h1>
+            <button
+              onClick={() => setSettingsOpen(true)}
+              className="min-h-[44px] px-4 rounded-full bg-white/[0.07] border border-white/10 text-sm font-medium flex items-center gap-2 hover:bg-white/15"
+            >
+              <IconSettings className="w-4 h-4" /> Settings
+            </button>
+          </div>
+
+          <section>
+            <h2 className="text-lg font-bold mb-3">Liked Songs ({summary.likedSongs.length})</h2>
+            {summary.likedSongs.length === 0 ? (
+              <p className="text-sm text-[#8f9b94]">Tap the heart on any song to save it here.</p>
+            ) : (
+              <div className="space-y-1">{summary.likedSongs.map((s) => <SongRow key={s.id} song={s} list={summary.likedSongs} />)}</div>
+            )}
+          </section>
+
+          {summary.playlists.length > 0 && (
+            <section>
+              <h2 className="text-lg font-bold mb-3">Playlists</h2>
+              <div className="space-y-4">
+                {summary.playlists.map((pl) => (
+                  <div key={pl.id} className="p-4 rounded-2xl bg-white/[0.03] border border-white/5">
+                    <p className="font-bold mb-2">{pl.name} ({pl.songs.length})</p>
+                    <div className="space-y-1">{pl.songs.map((s) => <SongRow key={s.id} song={s} list={pl.songs} />)}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <section>
+            <h2 className="text-lg font-bold mb-3">Recently Played</h2>
+            <div className="space-y-1">{summary.recentSongs.map((s) => <SongRow key={s.id} song={s} list={summary.recentSongs} />)}</div>
+          </section>
+        </div>
+      </section>
 
       {/* LAPTOP: Full-Width Bottom Player */}
       {current && (
-        <footer className="hidden md:grid grid-cols-12 items-center fixed bottom-0 left-0 right-0 z-30 h-[84px] bg-[#0d0f1c]/95 backdrop-blur-2xl border-t border-white/10 px-5 gap-4">
-          <div onClick={() => setNowPlayingOpen(true)} className="col-span-3 flex items-center gap-3 min-w-0 cursor-pointer">
+        <footer className="hidden md:grid grid-cols-12 items-center fixed bottom-0 left-0 right-0 z-30 h-[84px] bg-[#0c0f0d]/95 backdrop-blur-2xl border-t border-white/10 px-5 gap-4">
+          <div onClick={() => go({ player: true })} className="col-span-3 flex items-center gap-3 min-w-0 cursor-pointer">
             <img src={current.image} alt="" className="w-13 h-13 rounded-lg object-cover shrink-0" />
             <div className="min-w-0">
               <p className="text-sm font-semibold truncate hover:underline">{current.title}</p>
-              <p className="text-xs text-[#9a9db8] truncate">{current.artist}</p>
+              <p className="text-xs text-[#8f9b94] truncate">{current.artist}</p>
             </div>
             <button
               onClick={(e) => handleLike(current, e)}
-              className={'p-2 ' + (isLiked(current.id) ? 'text-[#ff6ec7]' : 'text-[#7c809e] hover:text-white')}
+              className={'p-2 ' + (isLiked(current.id) ? 'text-[#1ed760]' : 'text-[#7c8780] hover:text-white')}
             >
               <IconHeart filled={isLiked(current.id)} />
             </button>
@@ -1150,15 +1165,15 @@ export default function App() {
 
           <div className="col-span-6 flex flex-col items-center gap-1.5">
             <div className="flex items-center gap-5">
-              <button onClick={() => setShuffle((s) => !s)} className={shuffle ? 'text-[#9b6bff]' : 'text-[#9a9db8] hover:text-white'}><IconShuffle /></button>
+              <button onClick={() => setShuffle((s) => !s)} className={shuffle ? 'text-[#1ed760]' : 'text-[#8f9b94] hover:text-white'}><IconShuffle /></button>
               <button onClick={playPrev} className="text-white"><IconPrev /></button>
-              <button onClick={togglePlay} className="w-10 h-10 rounded-full bg-white text-black flex items-center justify-center hover:scale-105 transition">
+              <button onClick={togglePlay} className="w-10 h-10 rounded-full bg-[#1ed760] text-[#06140b] flex items-center justify-center hover:scale-105 transition">
                 {playing ? <IconPause className="w-4 h-4" /> : <IconPlay className="w-4 h-4" />}
               </button>
               <button onClick={playNext} className="text-white"><IconNext /></button>
-              <button onClick={() => setRepeat((r) => !r)} className={repeat ? 'text-[#9b6bff]' : 'text-[#9a9db8] hover:text-white'}><IconRepeat /></button>
+              <button onClick={() => setRepeat((r) => !r)} className={repeat ? 'text-[#1ed760]' : 'text-[#8f9b94] hover:text-white'}><IconRepeat /></button>
             </div>
-            <div className="w-full max-w-lg flex items-center gap-2.5 text-[11px] text-[#9a9db8]">
+            <div className="w-full max-w-lg flex items-center gap-2.5 text-[11px] text-[#8f9b94]">
               <span className="w-9 text-right">{fmt(currentTime)}</span>
               <input
                 type="range"
@@ -1171,16 +1186,16 @@ export default function App() {
                   setCurrentTime(v);
                   if (audioRef.current) audioRef.current.currentTime = v;
                 }}
-                className="flex-1 accent-[#9b6bff] h-1 bg-white/20 rounded-lg cursor-pointer"
+                className="flex-1 accent-[#1ed760] h-1 bg-white/20 rounded-lg cursor-pointer"
               />
               <span className="w-9">{fmt(duration)}</span>
             </div>
           </div>
 
           <div className="col-span-3 flex items-center justify-end gap-3">
-            <button onClick={() => setNowPlayingOpen(true)} title="Lyrics & Sing Mic" className="p-2 text-[#9a9db8] hover:text-white"><IconMic /></button>
-            <button onClick={() => setQueueOpen((q) => !q)} title="Queue" className={'p-2 ' + (queueOpen ? 'text-[#9b6bff]' : 'text-[#9a9db8] hover:text-white')}><IconQueue /></button>
-            <button onClick={() => setMuted((m) => !m)} className="text-[#9a9db8] hover:text-white"><IconVolume muted={muted || volume === 0} /></button>
+            <button onClick={() => go({ player: true, lyrics: true })} title="Lyrics & Sing Mic" className="p-2 text-[#8f9b94] hover:text-white"><IconMic /></button>
+            <button onClick={() => setQueueOpen((q) => !q)} title="Queue" className={'p-2 ' + (queueOpen ? 'text-[#1ed760]' : 'text-[#8f9b94] hover:text-white')}><IconQueue /></button>
+            <button onClick={() => setMuted((m) => !m)} className="text-[#8f9b94] hover:text-white"><IconVolume muted={muted || volume === 0} /></button>
             <input
               type="range"
               min={0.05}
@@ -1188,45 +1203,45 @@ export default function App() {
               step={0.01}
               value={muted ? 0 : volume}
               onChange={(e) => { setMuted(false); setVolume(parseFloat(e.target.value)); }}
-              className="w-24 accent-[#9b6bff] h-1 bg-white/20 rounded-lg cursor-pointer"
+              className="w-24 accent-[#1ed760] h-1 bg-white/20 rounded-lg cursor-pointer"
             />
           </div>
         </footer>
       )}
 
-      {/* ANDROID / MOBILE: Mini Player (tapping ONLY opens FullPlayer; controls stopPropagation) */}
-      {current && !nowPlayingOpen && (
-        <div className="mini-player md:hidden" onClick={() => setNowPlayingOpen(true)}>
+      {/* ANDROID / MOBILE: Mini Player */}
+      {current && !screen.player && (
+        <div className="mini-player md:hidden" onClick={() => go({ player: true })}>
           <img src={current.image} alt="" className="w-11 h-11 rounded-xl object-cover shrink-0" />
           <div className="flex-1 min-w-0">
             <p className="text-sm font-semibold truncate">{current.title}</p>
-            <p className="text-xs text-[#9a9db8] truncate">{current.artist}</p>
+            <p className="text-xs text-[#8f9b94] truncate">{current.artist}</p>
           </div>
           <button
             onClick={(e) => handleLike(current, e)}
             aria-label="Like"
-            className={'min-w-[44px] min-h-[44px] flex items-center justify-center ' + (isLiked(current.id) ? 'text-[#ff6ec7]' : 'text-[#9a9db8]')}
+            className={'min-w-[44px] min-h-[44px] flex items-center justify-center ' + (isLiked(current.id) ? 'text-[#1ed760]' : 'text-[#8f9b94]')}
           >
             <IconHeart filled={isLiked(current.id)} className="w-5 h-5" />
           </button>
           <button
             onClick={(e) => { e.stopPropagation(); togglePlay(); }}
             aria-label={playing ? 'Pause' : 'Play'}
-            className="min-w-[44px] min-h-[44px] rounded-full bg-white text-black flex items-center justify-center shrink-0"
+            className="min-w-[44px] min-h-[44px] rounded-full bg-[#1ed760] text-[#06140b] flex items-center justify-center shrink-0"
           >
             {playing ? <IconPause className="w-5 h-5" /> : <IconPlay className="w-5 h-5" />}
           </button>
           <button
             onClick={(e) => { e.stopPropagation(); playNext(); }}
             aria-label="Next"
-            className="min-w-[40px] min-h-[44px] flex items-center justify-center text-[#eef0ff]"
+            className="min-w-[40px] min-h-[44px] flex items-center justify-center text-white"
           >
             <IconNext className="w-5 h-5" />
           </button>
         </div>
       )}
 
-      {/* ANDROID / MOBILE: Floating Glass Bottom Tabs with Icons */}
+      {/* ANDROID / MOBILE: Bottom Tabs */}
       <nav className="tabs md:hidden">
         {[
           { id: 'home', label: 'Home', Icon: IconHome },
@@ -1235,8 +1250,8 @@ export default function App() {
         ].map(({ id, label, Icon }) => (
           <button
             key={id}
-            onClick={() => { setTab(id); setActiveGenre(''); }}
-            className={tab === id ? 'active' : ''}
+            onClick={() => { go({ tab: id, player: false, lyrics: false }); setActiveGenre(''); }}
+            className={screen.tab === id ? 'active' : ''}
           >
             <Icon className="w-5 h-5" />
             <span>{label}</span>
@@ -1246,10 +1261,10 @@ export default function App() {
 
       {/* QUEUE DRAWER */}
       {queueOpen && (
-        <div className="fixed right-0 top-0 bottom-[84px] w-80 bg-[#101222] border-l border-white/10 z-40 p-4 flex flex-col">
+        <div className="fixed right-0 top-0 bottom-[84px] w-80 bg-[#0f1411] border-l border-white/10 z-40 p-4 flex flex-col">
           <div className="flex items-center justify-between mb-3">
             <h3 className="font-bold">Up Next</h3>
-            <button onClick={() => setQueueOpen(false)} className="text-xs text-[#9a9db8] hover:text-white">Close</button>
+            <button onClick={() => setQueueOpen(false)} className="text-xs text-[#8f9b94] hover:text-white">Close</button>
           </div>
           <div className="flex-1 overflow-y-auto space-y-1">
             {queue.map((s) => <SongRow key={s.id} song={s} list={queue} />)}
@@ -1262,7 +1277,7 @@ export default function App() {
         <div
           style={{ left: menu.x, top: menu.y }}
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-50 w-52 bg-[#16192d] border border-white/10 rounded-xl shadow-2xl py-1.5 text-sm"
+          className="fixed z-50 w-52 bg-[#141a16] border border-white/10 rounded-xl shadow-2xl py-1.5 text-sm"
         >
           <button
             onClick={() => {
@@ -1305,7 +1320,7 @@ export default function App() {
               setMadeForYou((m) => m.filter((x) => x.id !== menu.song.id));
               setMenu(null);
             }}
-            className="w-full text-left px-4 py-2.5 text-[#9a9db8] hover:bg-white/10"
+            className="w-full text-left px-4 py-2.5 text-[#8f9b94] hover:bg-white/10"
           >
             Not interested
           </button>
@@ -1316,46 +1331,45 @@ export default function App() {
               setMadeForYou((m) => m.filter((x) => !x.artist.toLowerCase().includes(art.toLowerCase())));
               setMenu(null);
             }}
-            className="w-full text-left px-4 py-2.5 text-[#9a9db8] hover:bg-white/10"
+            className="w-full text-left px-4 py-2.5 text-[#8f9b94] hover:bg-white/10"
           >
             Play less of this artist
           </button>
         </div>
       )}
 
-      {/* SETTINGS MODAL */}
+      {/* SETTINGS MODAL (Minimal: Video clips, About, Send feedback) */}
       {settingsOpen && (
         <div onClick={() => setSettingsOpen(false)} className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md bg-[#141628] border border-white/10 rounded-2xl p-6 space-y-5">
+          <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md bg-[#121714] border border-white/10 rounded-2xl p-6 space-y-5">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold">Settings</h2>
-              <button onClick={() => setSettingsOpen(false)} className="text-sm text-[#9a9db8] hover:text-white">Done</button>
+              <button onClick={() => setSettingsOpen(false)} className="text-sm text-[#8f9b94] hover:text-white">Done</button>
             </div>
+
             <div className="flex items-center justify-between py-2 border-b border-white/5">
-              <div>
-                <p className="font-medium">Audio Quality</p>
-                <p className="text-xs text-[#9a9db8]">Direct high-bitrate AAC streaming</p>
-              </div>
-              <span className="text-xs px-2.5 py-1 rounded-full bg-white/10 text-white font-semibold">320 kbps AAC</span>
-            </div>
-            <div className="flex items-center justify-between py-2 border-b border-white/5">
-              <div>
-                <p className="font-medium">Moving Visuals</p>
-                <p className="text-xs text-[#9a9db8]">Turn off to save battery and mobile data</p>
-              </div>
+              <p className="font-medium">Video clips</p>
               <button
                 onClick={() => setVisualsEnabled((v) => !v)}
-                className={'px-4 py-1.5 rounded-full text-xs font-bold ' + (visualsEnabled ? 'bg-[#9b6bff] text-white' : 'bg-white/10 text-[#9a9db8]')}
+                className={'px-4 py-1.5 rounded-full text-xs font-bold ' + (visualsEnabled ? 'bg-[#1ed760] text-[#06140b]' : 'bg-white/10 text-[#8f9b94]')}
               >
                 {visualsEnabled ? 'On' : 'Off'}
               </button>
             </div>
-            <button
-              onClick={() => { setSettingsOpen(false); setShowOnboarding(true); }}
-              className="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-sm font-semibold"
-            >
-              Edit favourite languages &amp; artists
-            </button>
+
+            <div className="py-2 border-b border-white/5">
+              <p className="text-xs uppercase tracking-wider text-[#8f9b94] mb-1">About</p>
+              <p className="text-sm text-[#eef3f0]">Enjoy and chill 💚 An app by Vansh Raval</p>
+            </div>
+
+            <div className="pt-1">
+              <a
+                href="mailto:varshaners.1628@gmail.com"
+                className="block w-full text-center py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-sm font-semibold text-[#1ed760]"
+              >
+                Send feedback
+              </a>
+            </div>
           </div>
         </div>
       )}
@@ -1363,13 +1377,13 @@ export default function App() {
       {/* ONBOARDING */}
       {showOnboarding && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-[#141628] border border-white/10 rounded-3xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
+          <div className="w-full max-w-lg bg-[#121714] border border-white/10 rounded-3xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
             <div>
               <h2 className="text-xl font-bold">Tune VibeZ to your taste</h2>
-              <p className="text-sm text-[#9a9db8] mt-1">Pick up to 3 favourite languages and artists to start.</p>
+              <p className="text-sm text-[#8f9b94] mt-1">Pick up to 3 favourite languages and artists to start.</p>
             </div>
             <div>
-              <p className="text-xs uppercase tracking-wider text-[#9a9db8] mb-2">Languages</p>
+              <p className="text-xs uppercase tracking-wider text-[#8f9b94] mb-2">Languages</p>
               <div className="flex flex-wrap gap-2">
                 {LANGUAGES.map((l) => {
                   const active = pickLangs.includes(l);
@@ -1377,7 +1391,7 @@ export default function App() {
                     <button
                       key={l}
                       onClick={() => setPickLangs((p) => active ? p.filter((x) => x !== l) : [...p, l].slice(-3))}
-                      className={'px-3.5 py-2 rounded-full text-sm font-medium transition ' + (active ? 'bg-[#9b6bff] text-white' : 'bg-white/10 text-[#eef0ff]')}
+                      className={'px-3.5 py-2 rounded-full text-sm font-medium transition ' + (active ? 'bg-[#1ed760] text-[#06140b]' : 'bg-white/10 text-[#eef3f0]')}
                     >
                       {l}
                     </button>
@@ -1386,7 +1400,7 @@ export default function App() {
               </div>
             </div>
             <div>
-              <p className="text-xs uppercase tracking-wider text-[#9a9db8] mb-2">Artists</p>
+              <p className="text-xs uppercase tracking-wider text-[#8f9b94] mb-2">Artists</p>
               <div className="flex flex-wrap gap-2">
                 {STARTER_ARTISTS.map((a) => {
                   const active = pickArtists.includes(a);
@@ -1394,7 +1408,7 @@ export default function App() {
                     <button
                       key={a}
                       onClick={() => setPickArtists((p) => active ? p.filter((x) => x !== a) : [...p, a].slice(-3))}
-                      className={'px-3.5 py-2 rounded-full text-sm font-medium transition ' + (active ? 'bg-[#9b6bff] text-white' : 'bg-white/10 text-[#eef0ff]')}
+                      className={'px-3.5 py-2 rounded-full text-sm font-medium transition ' + (active ? 'bg-[#1ed760] text-[#06140b]' : 'bg-white/10 text-[#eef3f0]')}
                     >
                       {a}
                     </button>
@@ -1405,7 +1419,7 @@ export default function App() {
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
                 onClick={() => { setBrain(saveOnboarding(pickLangs, pickArtists)); setShowOnboarding(false); }}
-                className="px-4 py-2.5 text-sm text-[#9a9db8] hover:text-white"
+                className="px-4 py-2.5 text-sm text-[#8f9b94] hover:text-white"
               >
                 Skip
               </button>
@@ -1416,7 +1430,7 @@ export default function App() {
                   setShowOnboarding(false);
                   loadHomeFeeds(b);
                 }}
-                className="px-6 py-2.5 rounded-full bg-white text-black font-bold text-sm"
+                className="px-6 py-2.5 rounded-full bg-[#1ed760] text-[#06140b] font-bold text-sm"
               >
                 Start listening
               </button>
@@ -1425,180 +1439,71 @@ export default function App() {
         </div>
       )}
 
-      {/* FULL-SCREEN PLAYER (never triggers play/src/seek on mount) */}
-      {current && nowPlayingOpen && (
+      {/* FULL-SCREEN PLAYER (Fixed controls below scrolling lyrics; Back button via history.back) */}
+      {current && screen.player && (
         <div className="player">
           <SongVisual mood={current.mood} art={current.image} playing={playing} enabled={visualsEnabled} />
 
           {/* Top Bar */}
-          <div className="relative z-10 w-full flex items-center justify-between gap-2">
+          <div className="relative z-10 w-full flex items-center justify-between gap-2 shrink-0">
             <button
-              onClick={() => { setNowPlayingOpen(false); stopSingMic(); }}
+              onClick={() => window.history.back()}
               aria-label="Close player"
               className="min-w-[48px] min-h-[48px] rounded-full bg-white/10 flex items-center justify-center hover:bg-white/20"
             >
               <IconChevronDown />
             </button>
             <div className="text-center min-w-0 flex-1">
-              <p className="text-[10px] uppercase tracking-widest text-[#9a9db8]">Playing From</p>
+              <p className="text-[10px] uppercase tracking-widest text-[#8f9b94]">Playing From</p>
               <p className="text-xs font-semibold text-white truncate">{current.album || 'VibeZ'}</p>
             </div>
             <button
               onClick={(e) => handleLike(current, e)}
               aria-label="Like"
-              className={'min-w-[48px] min-h-[48px] rounded-full bg-white/10 flex items-center justify-center ' + (isLiked(current.id) ? 'text-[#ff6ec7]' : 'text-[#9a9db8]')}
+              className={'min-w-[48px] min-h-[48px] rounded-full bg-white/10 flex items-center justify-center ' + (isLiked(current.id) ? 'text-[#1ed760]' : 'text-[#8f9b94]')}
             >
               <IconHeart filled={isLiked(current.id)} className="w-5 h-5" />
             </button>
           </div>
 
-          {/* Center Split */}
-          <div className="relative z-10 flex-1 w-full max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 landscape:grid-cols-12 gap-6 items-center my-2 overflow-hidden">
-            {/* Left: Art, Title, Seek, Controls, Sing Mic + Lyrics buttons underneath */}
-            <div className={'md:col-span-6 landscape:col-span-6 w-full flex flex-col items-center justify-center ' + (mobileLyricsOpen ? 'hidden md:flex landscape:flex' : 'flex')}>
-              <img src={current.image} alt={current.title} className="player-art mb-5" />
+          {/* Middle Flexible Content (Art or Scrolling Lyrics) */}
+          <div className="relative z-10 flex-1 min-h-0 w-full max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-6 items-center my-2 overflow-hidden">
+            {/* Art + Title (Always visible on desktop; hidden on mobile when lyrics view is open) */}
+            <div className={'md:col-span-6 w-full flex flex-col items-center justify-center ' + (screen.lyrics ? 'hidden md:flex' : 'flex')}>
+              <img src={current.image} alt={current.title} className="player-art mb-4" />
               <h2 className="song-title text-xl md:text-2xl font-bold">{current.title}</h2>
-              <p className="song-artists text-sm text-[#9a9db8] mt-1">{current.artist}</p>
+              <p className="song-artists text-sm text-[#8f9b94] mt-1">{current.artist}</p>
 
-              {/* Mobile 1-2 line preview */}
               <p
-                onClick={() => setMobileLyricsOpen(true)}
-                className="md:hidden landscape:hidden mt-3 text-center text-sm font-semibold text-white/90 min-h-[40px] px-2 line-clamp-2 cursor-pointer"
+                onClick={() => go({ lyrics: true })}
+                className="md:hidden mt-3 text-center text-sm font-semibold text-white/90 min-h-[40px] px-2 line-clamp-2 cursor-pointer"
               >
                 {lyricsLoading ? 'Loading lyrics...' : activeLyricIdx >= 0 ? lyrics.synced[activeLyricIdx].text : ''}
               </p>
-
-              {/* Seek Bar */}
-              <div className="w-full max-w-md mt-4 space-y-3">
-                <div className="flex items-center gap-3 text-xs text-[#9a9db8]">
-                  <span className="w-10 text-right">{fmt(currentTime)}</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={duration || 1}
-                    step={0.1}
-                    value={currentTime}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value);
-                      setCurrentTime(v);
-                      if (audioRef.current) audioRef.current.currentTime = v;
-                    }}
-                    className="flex-1 accent-[#9b6bff] h-1.5 bg-white/25 rounded-lg cursor-pointer"
-                  />
-                  <span className="w-10">-{fmt(Math.max(0, duration - currentTime))}</span>
-                </div>
-
-                {/* Transport Controls */}
-                <div className="flex items-center justify-center gap-5">
-                  <button onClick={() => setShuffle((s) => !s)} className={'min-w-[44px] min-h-[44px] flex items-center justify-center ' + (shuffle ? 'text-[#9b6bff]' : 'text-[#9a9db8]')}>
-                    <IconShuffle />
-                  </button>
-                  <button onClick={playPrev} className="min-w-[48px] min-h-[48px] flex items-center justify-center text-white">
-                    <IconPrev className="w-6 h-6" />
-                  </button>
-                  <button onClick={togglePlay} className="play-btn" aria-label={playing ? 'Pause' : 'Play'}>
-                    {playing ? <IconPause className="w-7 h-7" /> : <IconPlay className="w-7 h-7" />}
-                  </button>
-                  <button onClick={playNext} className="min-w-[48px] min-h-[48px] flex items-center justify-center text-white">
-                    <IconNext className="w-6 h-6" />
-                  </button>
-                  <button onClick={() => setRepeat((r) => !r)} className={'min-w-[44px] min-h-[44px] flex items-center justify-center ' + (repeat ? 'text-[#9b6bff]' : 'text-[#9a9db8]')}>
-                    <IconRepeat />
-                  </button>
-                </div>
-
-                {/* Sing Mic beside Lyrics UNDER controls */}
-                <div className="flex items-center justify-center gap-3 pt-1">
-                  <button
-                    onClick={startSingMic}
-                    className={
-                      'min-h-[44px] px-4 rounded-full text-xs font-semibold flex items-center gap-2 transition ' +
-                      (singActive ? 'bg-[#9b6bff] text-white' : 'bg-white/10 text-[#eef0ff] hover:bg-white/20')
-                    }
-                  >
-                    <IconMic /> {singActive ? 'Stop Mic' : 'Sing Mic'}
-                  </button>
-                  <button
-                    onClick={() => setMobileLyricsOpen((v) => !v)}
-                    className="md:hidden min-h-[44px] px-4 rounded-full bg-white/10 text-xs font-semibold flex items-center gap-2 text-[#eef0ff]"
-                  >
-                    <IconLyrics /> {mobileLyricsOpen ? 'Cover' : 'Lyrics'}
-                  </button>
-                </div>
-
-                {/* Desktop Volume Slider (hidden on mobile) */}
-                <div className="hidden md:flex items-center justify-center gap-3 pt-1">
-                  <button onClick={() => setMuted((m) => !m)} className="text-[#9a9db8]">
-                    <IconVolume muted={muted || volume === 0} />
-                  </button>
-                  <input
-                    type="range"
-                    min={0.05}
-                    max={1}
-                    step={0.01}
-                    value={muted ? 0 : volume}
-                    onChange={(e) => { setMuted(false); setVolume(parseFloat(e.target.value)); }}
-                    className="w-36 accent-[#9b6bff] h-1 bg-white/20 rounded-lg cursor-pointer"
-                  />
-                </div>
-              </div>
             </div>
 
-            {/* Right / Full-Lyrics View */}
-            <div className={'md:col-span-6 landscape:col-span-6 h-full max-h-[72dvh] flex flex-col overflow-hidden ' + (mobileLyricsOpen ? 'flex' : 'hidden md:flex landscape:flex')}>
-              <div className="md:hidden flex items-center justify-between mb-3">
-                <button
-                  onClick={() => setMobileLyricsOpen(false)}
-                  className="px-3.5 py-2 rounded-full bg-white/10 text-xs font-semibold"
-                >
-                  &larr; Cover
-                </button>
-                <button
-                  onClick={startSingMic}
-                  className={'px-3.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 ' + (singActive ? 'bg-[#9b6bff] text-white' : 'bg-white/10')}
-                >
-                  <IconMic /> {singActive ? 'Stop Mic' : 'Sing Mic'}
-                </button>
-              </div>
-
+            {/* Scrolling Lyrics Panel (Always visible on desktop right; toggled on mobile while controls stay fixed below) */}
+            <div className={'md:col-span-6 h-full min-h-0 flex flex-col overflow-hidden ' + (screen.lyrics ? 'flex' : 'hidden md:flex')}>
               {micError && (
-                <div className="mb-3 px-3.5 py-2 rounded-xl bg-red-950/70 border border-red-500/30 text-xs text-red-200">
+                <div className="mb-2 px-3.5 py-2 rounded-xl bg-red-950/75 border border-red-500/30 text-xs text-red-200 shrink-0">
                   {micError}
                 </div>
               )}
 
-              {singActive && (
-                <div className="mb-4 p-3.5 rounded-2xl bg-black/50 border border-white/15 space-y-2.5">
+              {singing && (
+                <div className="mb-3 p-3 rounded-2xl bg-black/55 border border-[#1ed760]/35 space-y-2 shrink-0">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold text-white flex items-center gap-1.5"><IconMic /> Mic Live</span>
-                    <button
-                      onClick={() => setMicMonitor((m) => !m)}
-                      className={'px-2.5 py-1 rounded-full text-[11px] font-semibold ' + (micMonitor ? 'bg-[#9b6bff] text-white' : 'bg-white/10 text-[#9a9db8]')}
-                    >
-                      Hear voice: {micMonitor ? 'On' : 'Off'}
-                    </button>
+                    <span className="font-bold text-[#1ed760] flex items-center gap-1.5"><IconMic /> Mic Live — Sing Along</span>
+                    <span className="text-[#8f9b94]">{micLevel}%</span>
                   </div>
                   <div className="h-2 w-full bg-white/10 rounded-full overflow-hidden">
-                    <div className="h-full bg-[#9b6bff] transition-all duration-75" style={{ width: `${Math.max(4, micLevel)}%` }} />
-                  </div>
-                  <div className="flex items-center gap-3 text-[11px] text-[#9a9db8]">
-                    <span>Music level</span>
-                    <input
-                      type="range"
-                      min={0.15}
-                      max={1}
-                      step={0.05}
-                      value={backingDuck}
-                      onChange={(e) => setBackingDuck(parseFloat(e.target.value))}
-                      className="flex-1 accent-[#9b6bff] h-1"
-                    />
-                    <span>{Math.round(backingDuck * 100)}%</span>
+                    <div className="h-full bg-[#1ed760] transition-all duration-75" style={{ width: `${Math.max(4, micLevel)}%` }} />
                   </div>
                 </div>
               )}
 
-              <div className="flex-1 overflow-y-auto px-2 py-4 space-y-4 text-center md:text-left">
-                {lyricsLoading && <p className="text-[#9a9db8]">Loading synced lyrics...</p>}
+              <div className="flex-1 min-h-0 overflow-y-auto px-2 py-3 space-y-4 text-center md:text-left">
+                {lyricsLoading && <p className="text-[#8f9b94]">Loading synced lyrics...</p>}
                 {!lyricsLoading && lyrics.synced.length > 0 && lyrics.synced.map((line, idx) => (
                   <p
                     key={idx}
@@ -1615,12 +1520,90 @@ export default function App() {
                   </p>
                 ))}
                 {!lyricsLoading && lyrics.synced.length === 0 && lyrics.plain && (
-                  <pre className="whitespace-pre-wrap font-sans text-base text-[#eef0ff] leading-relaxed">{lyrics.plain}</pre>
+                  <pre className="whitespace-pre-wrap font-sans text-base text-[#eef3f0] leading-relaxed">{lyrics.plain}</pre>
                 )}
                 {!lyricsLoading && lyrics.synced.length === 0 && !lyrics.plain && (
-                  <p className="text-[#9a9db8] mt-10">No synced lyrics found for this track.</p>
+                  <p className="text-[#8f9b94] mt-10">No synced lyrics found for this track.</p>
                 )}
               </div>
+            </div>
+          </div>
+
+          {/* FIXED BOTTOM CONTROLS (Always stays anchored below both Cover & Scrolling Lyrics) */}
+          <div className="relative z-10 w-full max-w-md mx-auto pt-2 space-y-3 shrink-0">
+            {micError && !screen.lyrics && (
+              <div className="px-3.5 py-2 rounded-xl bg-red-950/75 border border-red-500/30 text-xs text-red-200 text-center">
+                {micError}
+              </div>
+            )}
+
+            <div className="flex items-center gap-3 text-xs text-[#8f9b94]">
+              <span className="w-10 text-right">{fmt(currentTime)}</span>
+              <input
+                type="range"
+                min={0}
+                max={duration || 1}
+                step={0.1}
+                value={currentTime}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  setCurrentTime(v);
+                  if (audioRef.current) audioRef.current.currentTime = v;
+                }}
+                className="flex-1 accent-[#1ed760] h-1.5 bg-white/25 rounded-lg cursor-pointer"
+              />
+              <span className="w-10">-{fmt(Math.max(0, duration - currentTime))}</span>
+            </div>
+
+            <div className="flex items-center justify-center gap-5">
+              <button onClick={() => setShuffle((s) => !s)} className={'min-w-[44px] min-h-[44px] flex items-center justify-center ' + (shuffle ? 'text-[#1ed760]' : 'text-[#8f9b94]')}>
+                <IconShuffle />
+              </button>
+              <button onClick={playPrev} className="min-w-[48px] min-h-[48px] flex items-center justify-center text-white">
+                <IconPrev className="w-6 h-6" />
+              </button>
+              <button onClick={togglePlay} className="play-btn" aria-label={playing ? 'Pause' : 'Play'}>
+                {playing ? <IconPause className="w-7 h-7" /> : <IconPlay className="w-7 h-7" />}
+              </button>
+              <button onClick={playNext} className="min-w-[48px] min-h-[48px] flex items-center justify-center text-white">
+                <IconNext className="w-6 h-6" />
+              </button>
+              <button onClick={() => setRepeat((r) => !r)} className={'min-w-[44px] min-h-[44px] flex items-center justify-center ' + (repeat ? 'text-[#1ed760]' : 'text-[#8f9b94]')}>
+                <IconRepeat />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-center gap-3">
+              <button
+                onClick={handleSingMicTap}
+                className={
+                  'min-h-[44px] px-4 rounded-full text-xs font-bold flex items-center gap-2 transition ' +
+                  (singing ? 'bg-[#1ed760] text-[#06140b]' : 'bg-white/10 text-white hover:bg-white/20')
+                }
+              >
+                <IconMic /> {singing ? 'Stop Mic' : 'Sing Mic'}
+              </button>
+              <button
+                onClick={() => (screen.lyrics ? window.history.back() : go({ lyrics: true }))}
+                className={'md:hidden min-h-[44px] px-4 rounded-full text-xs font-semibold flex items-center gap-2 ' + (screen.lyrics ? 'bg-[#1ed760]/20 text-[#1ed760]' : 'bg-white/10 text-white')}
+              >
+                <IconLyrics /> {screen.lyrics ? 'Cover' : 'Lyrics'}
+              </button>
+            </div>
+
+            <div className="hidden md:flex items-center justify-center gap-3">
+              <button onClick={() => setMuted((m) => !m)} className="text-[#8f9b94]">
+                <IconVolume muted={muted || volume === 0} />
+              </button>
+              <input
+                type="range"
+                min={0.05}
+                max={1}
+                step={0.01}
+                value={muted ? 0 : volume}
+                onChange={(e) => { setMuted(false); setVolume(parseFloat(e.target.value)); }}
+                className="w-36 accent-[#1ed760] h-1 bg-white/20 rounded-lg cursor-pointer"
+              />
             </div>
           </div>
         </div>
