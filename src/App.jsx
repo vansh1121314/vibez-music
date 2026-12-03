@@ -40,7 +40,6 @@ const fmt = (s = 0) => {
   return `${m}:${String(sec).padStart(2, '0')}`;
 };
 
-// Strictly last 90 days using real releaseDate
 const ageDays = (s) => (Date.now() - Date.parse(s.releaseDate)) / 86400000;
 const filterFresh90Days = (songs = []) =>
   songs
@@ -56,7 +55,6 @@ const loadLastPlayback = () => {
   }
 };
 
-// Icons
 const IconHome = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className={className}>
     <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z" />
@@ -140,7 +138,6 @@ const SongRowSkeleton = () => (
 );
 
 export default function App() {
-  // Unified screen history state (Back button returns to previous tab/player/lyrics)
   const [screen, setScreen] = useState({ tab: 'home', player: false, lyrics: false });
   const screenRef = useRef(screen);
   screenRef.current = screen;
@@ -176,14 +173,12 @@ export default function App() {
   const tasteScorer = useMemo(() => makeTasteScorer(brain), [brain]);
   const summary = useMemo(() => getTasteSummary(brain), [brain]);
 
-  // Settings & Onboarding
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [visualsEnabled, setVisualsEnabled] = useState(() => localStorage.getItem('vibez_visuals') !== 'off');
   const [showOnboarding, setShowOnboarding] = useState(() => !brain.onboarded);
   const [pickLangs, setPickLangs] = useState(brain.prefs?.languages || []);
   const [pickArtists, setPickArtists] = useState(brain.prefs?.artists || []);
 
-  // Restore last song & position (paused) on reopen
   const restored = useMemo(() => loadLastPlayback(), []);
   const [queue, setQueue] = useState(() => restored?.queue || []);
   const [queueOpen, setQueueOpen] = useState(false);
@@ -196,7 +191,6 @@ export default function App() {
 
   const [menu, setMenu] = useState(null);
 
-  // Volume Lock
   const [volume, setVolume] = useState(() => {
     const saved = parseFloat(localStorage.getItem('vibez_volume'));
     return isFinite(saved) && saved > 0 ? Math.min(1, Math.max(0.1, saved)) : 1;
@@ -205,7 +199,6 @@ export default function App() {
   const volumeRef = useRef(volume);
   const mutedRef = useRef(muted);
 
-  // Lyrics & Direct Sing Mic
   const [lyrics, setLyrics] = useState({ synced: [], plain: '' });
   const [lyricsLoading, setLyricsLoading] = useState(false);
   const [singing, setSinging] = useState(false);
@@ -234,7 +227,6 @@ export default function App() {
     setMicLevel(0);
   }, []);
 
-  // Direct Sing Mic tap handler (calls getUserMedia synchronously on user gesture)
   const handleSingMicTap = async () => {
     if (singing) {
       stopMic();
@@ -273,7 +265,6 @@ export default function App() {
 
   useEffect(() => () => stopMic(), [stopMic]);
 
-  // History popstate listener for Back button
   useEffect(() => {
     window.history.replaceState(screenRef.current, '');
     const back = (e) => {
@@ -286,7 +277,6 @@ export default function App() {
     return () => window.removeEventListener('popstate', back);
   }, [stopMic]);
 
-  // Hydrate restored audio element ONCE on mount (paused)
   useEffect(() => {
     const a = audioRef.current;
     if (a && restored?.song?.streamUrl && !a.src) {
@@ -344,8 +334,6 @@ export default function App() {
         sum.topArtist ? apiMusic('search', { q: sum.topArtist, n: 15 }) : Promise.resolve({ songs: [] }),
       ]);
       const dedupedTrend = enforceDiversity(rankSongs(trendRes?.songs || [], '', scorer));
-
-      // Strict 90-day real releaseDate filter for New releases
       const fresh90 = filterFresh90Days(dedupedTrend);
       setNewReleases(fresh90);
 
@@ -373,7 +361,6 @@ export default function App() {
     });
   }, [screen.tab]);
 
-  // 400ms debounced search with stale-reply cancellation
   useEffect(() => {
     const q = query.trim();
     if (q.length < 2) {
@@ -454,7 +441,6 @@ export default function App() {
       recordInteraction(prevTrackRef.current.song, prevTrackRef.current.time, prevTrackRef.current.dur);
     }
 
-    // After a search tap: play that song, then queue similar songs in the same language & mood
     if (opts.fromSearch) {
       setQueue([song]);
       persistPlayback(song, 0, [song]);
@@ -547,7 +533,6 @@ export default function App() {
     playSong(list[(idx - 1 + list.length) % list.length], list, { forceRestart: true });
   }, [queue, madeForYou, current, playSong]);
 
-  // Laptop Keyboard Shortcuts
   useEffect(() => {
     const onKey = (e) => {
       const tag = e.target?.tagName;
@@ -572,7 +557,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [togglePlay, duration, go]);
 
-  // Media Session API
   useEffect(() => {
     if (!('mediaSession' in navigator) || !current) return;
     try {
@@ -696,7 +680,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#090b0a] text-[#eef3f0] text-[15px]">
-      {/* SINGLE PERSISTENT AUDIO ELEMENT */}
       <audio
         ref={audioRef}
         preload="auto"
@@ -747,7 +730,6 @@ export default function App() {
         }}
       />
 
-      {/* Desktop Left Sidebar */}
       <aside className="hidden md:flex fixed top-0 left-0 bottom-0 w-60 z-30 bg-[#0c0f0d] border-r border-white/5 flex-col p-5 gap-6 pb-28">
         <div className="flex items-center gap-2.5 px-2">
           <img src="/logo.svg" alt="VibeZ" className="w-8 h-8 rounded-lg" />
@@ -780,7 +762,6 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Fixed Header: Logo mark + Search bar ONLY */}
       <header className="app-header">
         <img
           src="/logo.svg"
@@ -831,7 +812,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* SMOOTH MOUNTED PAGES (Home, Search, Library stay mounted to preserve state & scroll) */}
       <section className={`page ${screen.tab === 'home' ? 'show' : ''}`}>
         <div className="px-4 md:px-8 py-4 space-y-8">
           {playError && current && (
@@ -982,7 +962,6 @@ export default function App() {
               </div>
             ) : (
               <div className="space-y-7">
-                {/* Mobile Compact Top Result */}
                 <div className="md:hidden">
                   <h2 className="text-base font-bold mb-2">Top result</h2>
                   {matchedArtist ? (
@@ -1002,7 +981,6 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Desktop Top Result + Top Songs */}
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-6">
                   <div className="hidden md:block md:col-span-5">
                     <h2 className="text-lg font-bold mb-3">Top result</h2>
@@ -1146,7 +1124,6 @@ export default function App() {
         </div>
       </section>
 
-      {/* LAPTOP: Full-Width Bottom Player */}
       {current && (
         <footer className="hidden md:grid grid-cols-12 items-center fixed bottom-0 left-0 right-0 z-30 h-[84px] bg-[#0c0f0d]/95 backdrop-blur-2xl border-t border-white/10 px-5 gap-4">
           <div onClick={() => go({ player: true })} className="col-span-3 flex items-center gap-3 min-w-0 cursor-pointer">
@@ -1209,7 +1186,6 @@ export default function App() {
         </footer>
       )}
 
-      {/* ANDROID / MOBILE: Mini Player */}
       {current && !screen.player && (
         <div className="mini-player md:hidden" onClick={() => go({ player: true })}>
           <img src={current.image} alt="" className="w-11 h-11 rounded-xl object-cover shrink-0" />
@@ -1241,7 +1217,6 @@ export default function App() {
         </div>
       )}
 
-      {/* ANDROID / MOBILE: Bottom Tabs */}
       <nav className="tabs md:hidden">
         {[
           { id: 'home', label: 'Home', Icon: IconHome },
@@ -1259,7 +1234,6 @@ export default function App() {
         ))}
       </nav>
 
-      {/* QUEUE DRAWER */}
       {queueOpen && (
         <div className="fixed right-0 top-0 bottom-[84px] w-80 bg-[#0f1411] border-l border-white/10 z-40 p-4 flex flex-col">
           <div className="flex items-center justify-between mb-3">
@@ -1272,7 +1246,6 @@ export default function App() {
         </div>
       )}
 
-      {/* CONTEXT MENU */}
       {menu && (
         <div
           style={{ left: menu.x, top: menu.y }}
@@ -1338,7 +1311,6 @@ export default function App() {
         </div>
       )}
 
-      {/* SETTINGS MODAL (Minimal: Video clips, About, Send feedback) */}
       {settingsOpen && (
         <div onClick={() => setSettingsOpen(false)} className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md bg-[#121714] border border-white/10 rounded-2xl p-6 space-y-5">
@@ -1374,7 +1346,6 @@ export default function App() {
         </div>
       )}
 
-      {/* ONBOARDING */}
       {showOnboarding && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
           <div className="w-full max-w-lg bg-[#121714] border border-white/10 rounded-3xl p-6 space-y-5 max-h-[90vh] overflow-y-auto">
@@ -1439,12 +1410,10 @@ export default function App() {
         </div>
       )}
 
-      {/* FULL-SCREEN PLAYER (Fixed controls below scrolling lyrics; Back button via history.back) */}
       {current && screen.player && (
         <div className="player">
           <SongVisual mood={current.mood} art={current.image} playing={playing} enabled={visualsEnabled} />
 
-          {/* Top Bar */}
           <div className="relative z-10 w-full flex items-center justify-between gap-2 shrink-0">
             <button
               onClick={() => window.history.back()}
@@ -1466,9 +1435,7 @@ export default function App() {
             </button>
           </div>
 
-          {/* Middle Flexible Content (Art or Scrolling Lyrics) */}
           <div className="relative z-10 flex-1 min-h-0 w-full max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-6 items-center my-2 overflow-hidden">
-            {/* Art + Title (Always visible on desktop; hidden on mobile when lyrics view is open) */}
             <div className={'md:col-span-6 w-full flex flex-col items-center justify-center ' + (screen.lyrics ? 'hidden md:flex' : 'flex')}>
               <img src={current.image} alt={current.title} className="player-art mb-4" />
               <h2 className="song-title text-xl md:text-2xl font-bold">{current.title}</h2>
@@ -1482,7 +1449,6 @@ export default function App() {
               </p>
             </div>
 
-            {/* Scrolling Lyrics Panel (Always visible on desktop right; toggled on mobile while controls stay fixed below) */}
             <div className={'md:col-span-6 h-full min-h-0 flex flex-col overflow-hidden ' + (screen.lyrics ? 'flex' : 'hidden md:flex')}>
               {micError && (
                 <div className="mb-2 px-3.5 py-2 rounded-xl bg-red-950/75 border border-red-500/30 text-xs text-red-200 shrink-0">
@@ -1529,7 +1495,6 @@ export default function App() {
             </div>
           </div>
 
-          {/* FIXED BOTTOM CONTROLS (Always stays anchored below both Cover & Scrolling Lyrics) */}
           <div className="relative z-10 w-full max-w-md mx-auto pt-2 space-y-3 shrink-0">
             {micError && !screen.lyrics && (
               <div className="px-3.5 py-2 rounded-xl bg-red-950/75 border border-red-500/30 text-xs text-red-200 text-center">

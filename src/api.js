@@ -48,7 +48,6 @@ function mapSong(item) {
   const title = clean(item.title || item.song);
   const album = clean(m.album || item.album || 'Single');
 
-  // Preserve full ISO date (YYYY-MM-DD) when JioSaavn provides one
   const rawDate = String(m.release_date || item.release_date || '').trim();
   const releaseDate = /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : '';
 
@@ -203,7 +202,6 @@ export async function apiMusic(action, params = {}) {
     return { ok: true, songs, artistImage };
   }
 
-  // Similar songs queue for a selected track (JioSaavn reco.getreco + language/mood fallback)
   if (action === 'suggestions') {
     const pid = String(params.id || '').trim();
     const lang = params.lang || 'hindi';

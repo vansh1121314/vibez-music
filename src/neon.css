@@ -49,7 +49,6 @@ html, body {
   box-shadow: 0 0 16px rgba(30, 215, 96, 0.35);
 }
 
-/* Smooth Tabs: all 3 pages stay mounted and preserve scroll & search state */
 .page {
   position: fixed;
   inset: 0;
@@ -173,7 +172,6 @@ html, body {
   text-shadow: 0 0 12px rgba(30, 215, 96, 0.55);
 }
 
-/* Scroll-driven row rise & title unfolding */
 @supports (animation-timeline: view()) {
   .song-row {
     animation: rise linear both;
