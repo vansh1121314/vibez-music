@@ -1,3 +1,4 @@
+import { apiMusic, isNativeApp } from './api.js';
 ﻿import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Search, Home, Heart, ListMusic, Play, Pause, SkipBack, SkipForward,
@@ -144,8 +145,7 @@ export default function App() {
   useEffect(() => {
     let ok = true;
     setLoading(true);
-    fetch(`/api/music?action=trending&lang=${lang}`)
-      .then((r) => r.json())
+    apiMusic("trending", { lang })
       .then((d) => {
         if (ok && d.ok) {
           setTrending(d.songs);
@@ -160,8 +160,7 @@ export default function App() {
     if (!query.trim()) { setResults([]); return; }
     const t = setTimeout(() => {
       setLoading(true);
-      fetch(`/api/music?action=search&q=${encodeURIComponent(query)}`)
-        .then((r) => r.json())
+      apiMusic("search", { q: query })
         .then((d) => { if (d.ok) setResults(d.songs); })
         .finally(() => setLoading(false));
     }, 350);
@@ -211,7 +210,7 @@ export default function App() {
   useEffect(() => {
     const a = audioRef.current;
     if (!a || !song) return;
-    const src = eqMode === 'bypass' ? song.streamUrl : `/api/music?action=stream&url=${encodeURIComponent(song.streamUrl)}`;
+    const src = (eqMode === "bypass" || isNativeApp()) ? song.streamUrl : `/api/music?action=stream&url=${encodeURIComponent(song.streamUrl)}`;
     if (a.dataset.sid !== `${song.id}_${eqMode}`) {
       const keep = a.dataset.sid?.startsWith(song.id) ? a.currentTime : 0;
       a.src = src;
@@ -245,8 +244,7 @@ export default function App() {
     setInspectOpen(true);
     setInspectLoading(true);
     try {
-      const r = await fetch(`/api/music?action=inspect&url=${encodeURIComponent(song.streamUrl)}&duration=${song.duration}`);
-      setInspectData(await r.json());
+      setInspectData(await apiMusic("inspect", { url: song.streamUrl, duration: song.duration }));
     } catch {
       setInspectData({ ok: false, error: 'Could not probe CDN headers' });
     } finally {

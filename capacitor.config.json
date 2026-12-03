@@ -2,9 +2,10 @@
   "appId": "com.vansh.vibez",
   "appName": "VibeZ",
   "webDir": "dist",
-  "server": {
-    "url": "https://vibez-music-a1o0epguv-vanshs-projects-d4efa33b.vercel.app",
-    "cleartext": true
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
   },
   "android": {
     "backgroundColor": "#040d0a",
