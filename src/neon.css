@@ -1,0 +1,162 @@
+﻿:root {
+  --bg: #0a0b14;
+  --glass: rgba(24, 26, 44, 0.72);
+  --text: #eef0ff;
+  --neon: linear-gradient(120deg, #4f8cff, #9b6bff, #ff6ec7);
+}
+
+html, body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  overflow-x: hidden;
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.app-header {
+  padding: calc(env(safe-area-inset-top) + 10px) 16px 10px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: rgba(10, 11, 20, 0.88);
+  backdrop-filter: blur(18px);
+}
+
+.search {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0 18px;
+  border-radius: 22px;
+  background: var(--glass);
+  color: inherit;
+  border: 1px solid #ffffff14;
+  font-size: 14px;
+}
+
+.search:focus {
+  outline: none;
+  border-color: #9b6bff;
+  box-shadow: 0 0 18px #9b6bff66;
+}
+
+.main-scroll {
+  padding-bottom: calc(env(safe-area-inset-bottom) + 168px);
+}
+
+@media (min-width: 768px) {
+  .main-scroll {
+    padding-bottom: 112px;
+  }
+}
+
+.mini-player {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(env(safe-area-inset-bottom) + 80px);
+  z-index: 30;
+  min-height: 62px;
+  border-radius: 20px;
+  background: var(--glass);
+  backdrop-filter: blur(18px);
+  border: 1px solid #ffffff18;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+
+.player {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  padding: calc(env(safe-area-inset-top) + 12px) 24px calc(env(safe-area-inset-bottom) + 20px);
+}
+
+.player-art {
+  width: min(80vw, 40dvh);
+  aspect-ratio: 1;
+  border-radius: 28px;
+  object-fit: cover;
+  box-shadow: 0 0 60px #9b6bff55;
+}
+
+.song-title,
+.song-artists {
+  width: 100%;
+  min-width: 0;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.play-btn {
+  width: 68px;
+  height: 68px;
+  flex: 0 0 68px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--neon);
+  color: #fff;
+  box-shadow: 0 0 28px #9b6bff88;
+  cursor: pointer;
+}
+
+.tabs {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(env(safe-area-inset-bottom) + 8px);
+  z-index: 35;
+  height: 64px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-radius: 24px;
+  background: var(--glass);
+  backdrop-filter: blur(18px);
+  border: 1px solid #ffffff14;
+}
+
+.tabs button {
+  background: none;
+  border: 0;
+  color: #9a9db8;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 4px;
+  font-size: 12px;
+  min-height: 48px;
+}
+
+.tabs button.active {
+  color: #fff;
+  text-shadow: 0 0 12px #9b6bff;
+}
+
+/* Shimmer Loading Row Placeholders */
+@keyframes vibez-shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+
+.shimmer {
+  background: linear-gradient(90deg, rgba(255,255,255,0.04) 25%, rgba(155,107,255,0.12) 50%, rgba(255,255,255,0.04) 75%);
+  background-size: 200% 100%;
+  animation: vibez-shimmer 1.4s infinite linear;
+}
