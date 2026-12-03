@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">VibeZ</string>
+    <string name="title_activity_main">VibeZ</string>
+    <string name="package_name">com.vansh.vibez</string>
+    <string name="custom_url_scheme">com.vansh.vibez</string>
+</resources>
