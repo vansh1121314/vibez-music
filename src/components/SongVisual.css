@@ -1,0 +1,21 @@
+﻿.visual {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: 0;
+  pointer-events: none;
+}
+.visual img,
+.visual video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: brightness(0.42) blur(2px);
+}
+.visual .zoom {
+  animation: vibez-zoom 20s ease-in-out infinite alternate;
+}
+@keyframes vibez-zoom {
+  from { transform: scale(1); }
+  to { transform: scale(1.15); }
+}
