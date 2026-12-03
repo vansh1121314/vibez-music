@@ -70,13 +70,23 @@ function mapSong(item) {
 }
 
 export const isNativeApp = () => Capacitor.isNativePlatform();
+export const isTauriApp = () =>
+  typeof window !== 'undefined' && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
 
 const getBase = () =>
-  isNativeApp() ? 'https://www.jiosaavn.com/api.php' : '/jiosaavn/api.php';
+  isNativeApp() || isTauriApp()
+    ? 'https://www.jiosaavn.com/api.php'
+    : '/jiosaavn/api.php';
 
 async function fetchJson(params) {
   const url = getBase() + '?' + new URLSearchParams(params).toString();
-  const res = await fetch(url);
+  let res;
+  if (isTauriApp()) {
+    const { fetch: tauriFetch } = await import('@tauri-apps/plugin-http');
+    res = await tauriFetch(url);
+  } else {
+    res = await fetch(url);
+  }
   const text = await res.text();
   return JSON.parse(text);
 }

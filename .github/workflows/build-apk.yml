@@ -1,4 +1,4 @@
-﻿name: Build VibeZ APK
+﻿name: Build VibeZ (Android + Windows)
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build:
+  build-android:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -22,7 +22,7 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Install dependencies & build web bundle
+      - name: Install, build web bundle & sync Capacitor
         run: |
           npm install
           npm run build
@@ -35,8 +35,36 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
-      - name: Upload VibeZ APK
+      - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: VibeZ-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Generate Tauri icons from VibeZ logo
+        run: npx tauri icon public/logo.svg
+
+      - name: Build Windows NSIS installer
+        run: npx tauri build --bundles nsis
+
+      - name: Upload Windows Installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: VibeZ-Windows-Installer
+          path: src-tauri/target/release/bundle/nsis/*.exe
