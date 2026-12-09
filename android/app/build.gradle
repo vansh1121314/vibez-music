@@ -13,8 +13,8 @@ android {
     defaultConfig {
         applicationId "com.vansh.vibez"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode Integer.parseInt(System.getenv("GITHUB_RUN_NUMBER") ?: "1")
-        versionName "1.0.${System.getenv("GITHUB_RUN_NUMBER") ?: "1"}"
+        versionCode 1
+        versionName "1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -22,12 +22,20 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
-    signingConfigs { vibez { storeFile file("vibez-permanent.jks"); storePassword "vibez1234"; keyAlias "vibezkey"; keyPassword "vibez1234" } }
+    signingConfigs {
+        vibez {
+            storeFile file("vibez-permanent.jks")
+            storePassword "vibez1234"
+            keyAlias "vibezkey"
+            keyPassword "vibez1234"
+        }
+    }
     buildTypes {
-        release { if (file("vibez-permanent.jks").exists()) signingConfig signingConfigs.vibez }
-        debug { if (file("vibez-permanent.jks").exists()) signingConfig signingConfigs.vibez }
-        debug { if (file("vibez-permanent.jks").exists()) signingConfig signingConfigs.vibez }
+        debug {
+            if (file("vibez-permanent.jks").exists()) { signingConfig signingConfigs.vibez }
+        }
         release {
+            if (file("vibez-permanent.jks").exists()) { signingConfig signingConfigs.vibez }
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
