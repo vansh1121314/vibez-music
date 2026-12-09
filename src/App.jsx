@@ -14,6 +14,8 @@ import {
   addToPlaylist,
   makeTasteScorer,
   getTasteSummary,
+  scoreForSession,
+  getSlotCopy,
 } from './brain.js';
 import { fetchLyrics } from './lyrics.js';
 import {
@@ -68,6 +70,8 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [exitToast, setExitToast] = useState(false);
+  const [showSplash, setShowSplash] = useState(true);
+  const [slotCopy, setSlotCopy] = useState(() => getSlotCopy());
   const lastBackRef = useRef(0);
 
   // Search State (Strictly isolated to Search Tab)
@@ -265,28 +269,50 @@ export default function App() {
   };
 
   useEffect(() => () => stopMic(), [stopMic]);
+  useEffect(() => {
+    const t = setTimeout(() => setShowSplash(false), 850);
+    const clk = setInterval(() => setSlotCopy(getSlotCopy()), 60000);
+    return () => { clearTimeout(t); clearInterval(clk); };
+  }, []);
 
-  // Proactive advance queue refill
-  const refillQueueInBackground = useCallback(async (seedSong) => {
+  // YT Music-style Session-Locked Queue Engine (matches language, mood lane, artist cluster & skip history)
+  const refillQueueInBackground = useCallback(async (seedSong, { replaceUpcoming = false } = {}) => {
     if (!seedSong?.id || refillingRef.current) return;
     refillingRef.current = true;
     try {
-      const res = await apiMusic('suggestions', {
-        id: seedSong.id,
-        lang: seedSong.language || 'hindi',
-        mood: seedSong.mood || 'chill',
-      });
-      const existingIds = new Set(queueRef.current.map((s) => s.id));
-      const fresh = enforceDiversity(
-        rankSongs((res?.songs || []).filter((s) => s?.streamUrl && !existingIds.has(s.id)), '', tasteScorer)
-      ).slice(0, 15);
+      const lang = seedSong.language || 'hindi';
+      const mood = seedSong.mood || 'chill';
+      const mainArtist = (seedSong.primaryArtists?.[0] || seedSong.artist?.split(',')[0] || '').trim();
+      const [recoRes, artistRes] = await Promise.all([
+        apiMusic('suggestions', { id: seedSong.id, lang, mood }).catch(() => ({ songs: [] })),
+        mainArtist ? apiMusic('search', { q: `${mainArtist} ${lang}`, n: 14 }).catch(() => ({ songs: [] })) : Promise.resolve({ songs: [] }),
+      ]);
+      const latestBrain = loadBrain();
+      const existingIds = replaceUpcoming ? new Set([seedSong.id]) : new Set(queueRef.current.map((s) => s.id));
+      const rawPool = [...(recoRes?.songs || []), ...(artistRes?.songs || [])].filter((s) => s?.streamUrl && !existingIds.has(s.id));
+      const deduped = rankSongs(rawPool, '', (s) => scoreForSession(s, seedSong, latestBrain));
+      const fresh = enforceDiversity(deduped, 1).slice(0, 15);
       if (fresh.length) {
-        setQueue((prev) => [...prev, ...fresh]);
-        if (nativeAndroid) VibeZNative.appendTracks({ tracks: fresh }).catch(() => {});
+        if (replaceUpcoming) {
+          setQueue([seedSong, ...fresh]);
+        } else {
+          setQueue((prev) => [...prev, ...fresh]);
+          if (nativeAndroid) VibeZNative.appendTracks({ tracks: fresh }).catch(() => {});
+        }
       }
     } catch {}
     refillingRef.current = false;
-  }, [nativeAndroid, tasteScorer]);
+  }, [nativeAndroid]);
+
+  const moveQueueTrack = useCallback((fromIdx, toIdx) => {
+    setQueue((prev) => {
+      if (fromIdx < 0 || toIdx < 0 || fromIdx >= prev.length || toIdx >= prev.length || fromIdx === toIdx) return prev;
+      const next = [...prev];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+      return next;
+    });
+  }, []);
 
   // Native Android Bridges (ExoPlayer sync + Back button priority)
   useEffect(() => {
@@ -665,12 +691,12 @@ export default function App() {
     setBrain(toggleLikeSong(song));
   }, []);
 
-  const openContextMenu = useCallback((e, song) => {
+  const openContextMenu = useCallback((e, song, inQueue = false) => {
     e.preventDefault();
     e.stopPropagation();
     const x = Math.min(e.clientX || 120, window.innerWidth - 220);
     const y = Math.min(e.clientY || 120, window.innerHeight - 230);
-    setMenu({ song, x, y });
+    setMenu({ song, x, y, inQueue });
   }, []);
 
   const openArtistPage = useCallback((tabName, artist) => {
@@ -740,6 +766,11 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#090b0a] text-[#eef3f0]">
+      <div className={'vibez-splash' + (showSplash ? '' : ' hide')}>
+        <img src="/logo.svg" alt="VibeZ" className="vibez-splash-logo" />
+        <div className="vibez-splash-name">VibeZ</div>
+        <div className="vibez-splash-tag">Feel the rhythm</div>
+      </div>
       {/* Persistent Desktop/Web Audio Element (Android uses Native ExoPlayer Service) */}
       {!nativeAndroid && (
         <audio
@@ -837,7 +868,7 @@ export default function App() {
         <div className="mt-auto p-3 rounded-xl bg-[#141916] border border-white/[0.06]">
           <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1ed760]">Your taste</p>
           <p className="text-[13px] text-[#eef3f0] mt-1 truncate">{summary.topArtist || 'Exploring'}</p>
-          <p className="text-[11px] text-[#98a49d] mt-0.5">{summary.slotTitle}</p>
+          <p className="text-[11px] text-[#98a49d] mt-0.5">{slotCopy.title}</p>
         </div>
       </aside>
 
@@ -888,8 +919,8 @@ export default function App() {
             {summary.recentSongs.length > 0 ? (
               <section>
                 <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-[18px] font-bold">{summary.slotTitle}</h2>
-                  <span className="text-[12px] text-[#98a49d]">Quick access</span>
+                  <h2 className="text-[18px] font-bold">{slotCopy.title}</h2>
+                  <span className="text-[12px] text-[#98a49d] truncate ml-2">{slotCopy.subtitle}</span>
                 </div>
                 <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5">
                   {summary.recentSongs.slice(0, 6).map((s) => (
@@ -1424,7 +1455,7 @@ export default function App() {
                 isLiked={Boolean(brain.liked?.[s.id])}
                 onPlay={() => playSong(s, queue)}
                 onToggleLike={(e) => handleLike(s, e)}
-                onContextMenu={(e) => openContextMenu(e, s)}
+                onContextMenu={(e) => openContextMenu(e, s, true)}
               />
             ))}
           </div>
@@ -1442,6 +1473,17 @@ export default function App() {
             return rest;
           });
           if (nativeAndroid) VibeZNative.appendTracks({ tracks: [menu.song] }).catch(() => {});
+          setMenu(null);
+        }}
+        onMoveTop={() => {
+          setQueue((q) => {
+            const rest = q.filter((x) => x.id !== menu.song.id);
+            return [menu.song, ...rest];
+          });
+          setMenu(null);
+        }}
+        onRemoveFromQueue={() => {
+          setQueue((q) => q.filter((x) => x.id !== menu.song.id));
           setMenu(null);
         }}
         onAddPlaylist={() => {
@@ -1580,6 +1622,8 @@ export default function App() {
           onToggleMute={() => setMuted((m) => !m)}
           onSingMicTap={handleSingMicTap}
           onPlayQueueTrack={(s) => playSong(s, queue)}
+          onMoveQueueTrack={moveQueueTrack}
+          onRefreshQueueVibe={() => current && refillQueueInBackground(current, { replaceUpcoming: true })}
           onLikeTrack={handleLike}
           onContextMenuTrack={openContextMenu}
         />
@@ -1587,3 +1631,4 @@ export default function App() {
     </div>
   );
 }
+

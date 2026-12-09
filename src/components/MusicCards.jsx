@@ -38,11 +38,20 @@ export const SongRow = React.memo(function SongRow({
   onPlay,
   onToggleLike,
   onContextMenu,
+  reorderControls = null,
+  draggable = false,
+  onDragStart,
+  onDragOver,
+  onDrop,
 }) {
   return (
     <div
       role="button"
       tabIndex={0}
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
       onClick={onPlay}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
@@ -52,12 +61,13 @@ export const SongRow = React.memo(function SongRow({
       }}
       onContextMenu={onContextMenu}
       className={
-        'song-row group flex items-center gap-3 px-3 h-14 rounded-lg cursor-pointer transition border ' +
+        'song-row group flex items-center gap-2.5 px-2.5 sm:px-3 min-h-[56px] py-1.5 rounded-lg cursor-pointer transition border ' +
         (isCurrent
-          ? 'bg-[#1ed760]/12 border-[#1ed760]/30'
-          : 'bg-[#121614]/80 border-white/[0.04] hover:bg-[#1b221e]')
+          ? 'bg-[#1ed760]/12 border-[#1ed760]/35'
+          : 'bg-[#121614]/85 border-white/[0.04] hover:bg-[#1b221e]')
       }
     >
+      {reorderControls}
       <img
         src={song.image}
         alt={song.title}
@@ -74,18 +84,18 @@ export const SongRow = React.memo(function SongRow({
         type="button"
         onClick={onToggleLike}
         aria-label={isLiked ? 'Remove from Liked Songs' : 'Like song'}
-        className={'w-10 h-10 flex items-center justify-center rounded-md transition ' + (isLiked ? 'text-[#1ed760]' : 'text-[#6c7771] hover:text-white')}
+        className={'w-9 h-9 flex items-center justify-center rounded-md transition shrink-0 ' + (isLiked ? 'text-[#1ed760]' : 'text-[#6c7771] hover:text-white')}
       >
         <IconHeart filled={isLiked} />
       </button>
-      <span className="hidden sm:inline text-[12px] text-[#6c7771] w-10 text-right tabular-nums">
+      <span className="hidden sm:inline text-[12px] text-[#6c7771] w-10 text-right tabular-nums shrink-0">
         {fmtTime(song.duration)}
       </span>
       <button
         type="button"
         onClick={onContextMenu}
         aria-label="Track options"
-        className="w-9 h-10 flex items-center justify-center rounded-md text-[#6c7771] hover:text-white"
+        className="w-9 h-9 flex items-center justify-center rounded-md text-[#98a49d] hover:text-white hover:bg-white/[0.06] shrink-0"
       >
         <IconMore />
       </button>
@@ -114,7 +124,7 @@ export const MediaCard = React.memo(function MediaCard({
         }
       }}
       onContextMenu={onContextMenu}
-      className="group p-3 rounded-xl bg-[#141916] hover:bg-[#1b221e] border border-white/[0.06] cursor-pointer transition flex flex-col"
+      className="group p-2.5 sm:p-3 rounded-xl bg-[#141916] hover:bg-[#1b221e] border border-white/[0.06] cursor-pointer transition flex flex-col"
     >
       <div className="relative w-full aspect-square mb-2.5 overflow-hidden rounded-lg bg-[#18201b]">
         <img src={image} alt={title} loading="lazy" className="w-full h-full object-cover" />
@@ -122,7 +132,7 @@ export const MediaCard = React.memo(function MediaCard({
           <IconPlay className="w-4 h-4" />
         </span>
       </div>
-      <p className="text-[14px] font-semibold text-[#eef3f0] truncate">{title}</p>
+      <p className="text-[13px] sm:text-[14px] font-semibold text-[#eef3f0] truncate">{title}</p>
       <p className="text-[12px] text-[#98a49d] truncate mt-0.5">{subtitle}</p>
       {(meta || badge) && (
         <div className="flex items-center justify-between gap-2 mt-1.5">
@@ -230,15 +240,30 @@ export function SearchInput({ inputRef, value, onChange, onSubmit, onClear }) {
   );
 }
 
-export function ContextMenu({ menu, onPlayNext, onAddPlaylist, onGoAlbum, onNotInterested, onPlayLess }) {
+export function ContextMenu({
+  menu,
+  onPlayNext,
+  onMoveTop,
+  onRemoveFromQueue,
+  onAddPlaylist,
+  onGoAlbum,
+  onNotInterested,
+  onPlayLess,
+}) {
   if (!menu) return null;
   return (
     <div
       style={{ left: menu.x, top: menu.y }}
       onClick={(e) => e.stopPropagation()}
-      className="fixed z-50 w-52 bg-[#141a16] border border-white/10 rounded-xl shadow-2xl py-1 text-[13px]"
+      className="fixed z-[90] w-56 bg-[#141b17] border border-white/15 rounded-xl shadow-2xl py-1.5 text-[13px] text-[#eef3f0]"
     >
       <button type="button" onClick={onPlayNext} className="w-full text-left px-3.5 py-2.5 hover:bg-white/[0.08]">Play next</button>
+      {menu.inQueue && (
+        <>
+          <button type="button" onClick={onMoveTop} className="w-full text-left px-3.5 py-2.5 hover:bg-white/[0.08]">Move to top of queue</button>
+          <button type="button" onClick={onRemoveFromQueue} className="w-full text-left px-3.5 py-2.5 text-red-300 hover:bg-white/[0.08]">Remove from queue</button>
+        </>
+      )}
       <button type="button" onClick={onAddPlaylist} className="w-full text-left px-3.5 py-2.5 hover:bg-white/[0.08]">Add to playlist</button>
       <button type="button" onClick={onGoAlbum} className="w-full text-left px-3.5 py-2.5 hover:bg-white/[0.08]">Go to album</button>
       <div className="my-1 border-t border-white/[0.08]" />

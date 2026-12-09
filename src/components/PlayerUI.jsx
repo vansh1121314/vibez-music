@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useRef } from 'react';
+﻿import React, { useEffect, useRef, useState } from 'react';
 import {
   IconPlay, IconPause, IconPrev, IconNext, IconHeart, IconMic,
   IconShuffle, IconRepeat, IconVolume, IconQueue, IconChevronDown, IconLyrics,
@@ -245,10 +245,13 @@ export function NowPlayingModal({
   onToggleMute,
   onSingMicTap,
   onPlayQueueTrack,
+  onMoveQueueTrack,
+  onRefreshQueueVibe,
   onLikeTrack,
   onContextMenuTrack,
 }) {
   const activeLyricRef = useRef(null);
+  const [dragIdx, setDragIdx] = useState(null);
 
   useEffect(() => {
     if (activeLyricRef.current) {
@@ -262,23 +265,22 @@ export function NowPlayingModal({
 
   return (
     <div className="player">
-      {/* Subtle album-art ambient tint + dark contrast overlay */}
       <div className="player-ambient" style={{ backgroundImage: `url(${current.image})` }} />
       <div className="player-scrim" />
 
-      {/* Header */}
-      <div className="relative z-10 w-full max-w-5xl mx-auto flex items-center justify-between gap-2 shrink-0">
+      {/* Header (fixed height, never clipped) */}
+      <div className="relative z-10 w-full max-w-5xl mx-auto flex items-center justify-between gap-2 pb-2 shrink-0">
         <button
           type="button"
           onClick={onClose}
           aria-label="Close player"
-          className="w-11 h-11 rounded-full bg-white/[0.08] flex items-center justify-center hover:bg-white/[0.15]"
+          className="w-10 h-10 rounded-full bg-white/[0.08] flex items-center justify-center hover:bg-white/[0.15] shrink-0"
         >
           <IconChevronDown />
         </button>
 
-        <div className="text-center min-w-0 flex-1">
-          <p className="text-[10px] uppercase tracking-widest text-[#98a49d]">Playing from</p>
+        <div className="text-center min-w-0 flex-1 px-2">
+          <p className="text-[10px] uppercase tracking-widest text-[#98a49d]">Now playing</p>
           <p className="text-[13px] font-medium text-[#eef3f0] truncate">{current.album || 'VibeZ'}</p>
         </div>
 
@@ -286,29 +288,28 @@ export function NowPlayingModal({
           type="button"
           onClick={onToggleLike}
           aria-label={isLiked ? 'Unlike' : 'Like'}
-          className={'w-11 h-11 rounded-full bg-white/[0.08] flex items-center justify-center ' + (isLiked ? 'text-[#1ed760]' : 'text-[#98a49d]')}
+          className={'w-10 h-10 rounded-full bg-white/[0.08] flex items-center justify-center shrink-0 ' + (isLiked ? 'text-[#1ed760]' : 'text-[#98a49d]')}
         >
           <IconHeart filled={isLiked} className="w-5 h-5" />
         </button>
       </div>
 
-      {/* Main Centered Body: Two-Column Balanced Desktop / Centered Single-Column Mobile */}
-      <div className="relative z-10 flex-1 min-h-0 w-full max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-6 items-center py-3 overflow-hidden">
-        {/* LEFT COLUMN (Desktop) / PRIMARY VIEW (Mobile): Art + Metadata + Progress + Controls grouped centrally */}
+      {/* Main Body */}
+      <div className="relative z-10 flex-1 min-h-0 w-full max-w-5xl mx-auto grid grid-cols-1 md:grid-cols-12 gap-5 items-center py-2 overflow-hidden">
+        {/* LEFT COLUMN: Art + Controls */}
         <div
           className={
-            'md:col-span-6 w-full flex flex-col items-center justify-center gap-4 ' +
+            'md:col-span-6 w-full flex flex-col items-center justify-center gap-3.5 ' +
             (playerTab !== 'cover' ? 'hidden md:flex' : 'flex')
           }
         >
           <img src={current.image} alt={current.title} className="player-art" />
 
           <div className="w-full max-w-sm text-center px-2">
-            <h2 className="text-[20px] md:text-[22px] font-bold text-[#eef3f0] truncate">{current.title}</h2>
-            <p className="text-[14px] text-[#98a49d] truncate mt-0.5">{current.artist}</p>
+            <h2 className="text-[19px] md:text-[22px] font-bold text-[#eef3f0] truncate">{current.title}</h2>
+            <p className="text-[13px] md:text-[14px] text-[#98a49d] truncate mt-0.5">{current.artist}</p>
           </div>
 
-          {/* Mobile 1-line synced lyric preview */}
           {lyrics.synced.length > 0 && (
             <button
               type="button"
@@ -319,7 +320,6 @@ export function NowPlayingModal({
             </button>
           )}
 
-          {/* Grouped Controls Panel directly beneath artwork & metadata */}
           <div className="controls-glass w-full max-w-sm space-y-3">
             <div className="space-y-1.5">
               <input
@@ -399,14 +399,13 @@ export function NowPlayingModal({
           </div>
         </div>
 
-        {/* RIGHT COLUMN (Desktop) / SECONDARY VIEW (Mobile): Lyrics or Up Next Queue */}
+        {/* RIGHT COLUMN: Lyrics or Up Next Queue */}
         <div
           className={
-            'md:col-span-6 h-full min-h-0 max-h-[78dvh] flex flex-col rounded-2xl bg-[#111513]/75 border border-white/[0.07] p-4 overflow-hidden ' +
+            'md:col-span-6 h-full min-h-0 max-h-[76dvh] flex flex-col rounded-2xl bg-[#111513]/80 border border-white/[0.07] p-3.5 sm:p-4 overflow-hidden ' +
             (playerTab !== 'cover' ? 'flex' : 'hidden md:flex')
           }
         >
-          {/* Panel Switcher */}
           <div className="flex items-center justify-between gap-2 pb-3 mb-2 border-b border-white/[0.07] shrink-0">
             <div className="flex items-center gap-1.5">
               <button
@@ -424,13 +423,24 @@ export function NowPlayingModal({
                 Up Next ({queue.length})
               </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setPlayerTab('cover')}
-              className="md:hidden h-8 px-3 rounded-lg bg-white/[0.08] text-[12px] font-medium text-[#eef3f0]"
-            >
-              Player
-            </button>
+            <div className="flex items-center gap-1.5">
+              {rightTab === 'queue' && onRefreshQueueVibe && (
+                <button
+                  type="button"
+                  onClick={onRefreshQueueVibe}
+                  className="h-8 px-2.5 rounded-lg bg-[#1ed760]/14 text-[#1ed760] text-[11px] font-semibold hover:bg-[#1ed760]/22"
+                >
+                  Tune vibe
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setPlayerTab('cover')}
+                className="md:hidden h-8 px-3 rounded-lg bg-white/[0.08] text-[12px] font-medium text-[#eef3f0]"
+              >
+                Player
+              </button>
+            </div>
           </div>
 
           {rightTab === 'lyrics' ? (
@@ -481,22 +491,51 @@ export function NowPlayingModal({
               {queue.length === 0 ? (
                 <p className="text-sm text-[#98a49d] py-8">Queue is empty.</p>
               ) : (
-                queue.map((s) => (
+                queue.map((s, idx) => (
                   <SongRow
                     key={s.id}
                     song={s}
                     isCurrent={current.id === s.id}
                     isLiked={Boolean(likedMap?.[s.id])}
+                    draggable
+                    onDragStart={() => setDragIdx(idx)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (dragIdx !== null && dragIdx !== idx) onMoveQueueTrack?.(dragIdx, idx);
+                      setDragIdx(null);
+                    }}
+                    reorderControls={
+                      <div className="flex flex-col items-center justify-center shrink-0 -ml-1" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => onMoveQueueTrack?.(idx, idx - 1)}
+                          aria-label="Move up"
+                          className="w-6 h-5 text-[10px] text-[#98a49d] hover:text-[#1ed760] flex items-center justify-center"
+                        >
+                          ▲
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === queue.length - 1}
+                          onClick={() => onMoveQueueTrack?.(idx, idx + 1)}
+                          aria-label="Move down"
+                          className="w-6 h-5 text-[10px] text-[#98a49d] hover:text-[#1ed760] flex items-center justify-center"
+                        >
+                          ▼
+                        </button>
+                      </div>
+                    }
                     onPlay={() => onPlayQueueTrack(s)}
                     onToggleLike={(e) => onLikeTrack(s, e)}
-                    onContextMenu={(e) => onContextMenuTrack(e, s)}
+                    onContextMenu={(e) => onContextMenuTrack(e, s, true)}
                   />
                 ))
               )}
             </div>
           )}
 
-          {/* Mobile compact controls anchored cleanly below Lyrics/Queue so content is never obscured */}
+          {/* Mobile compact controls */}
           <div className="md:hidden pt-3 mt-2 border-t border-white/[0.07] shrink-0 space-y-2">
             <input
               type="range"

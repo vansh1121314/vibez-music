@@ -9,7 +9,7 @@
   overflow-x: hidden;
 }
 
-* {
+*, *::before, *::after {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
 }
@@ -20,8 +20,56 @@
 }
 
 button:disabled {
-  opacity: 0.4;
+  opacity: 0.35;
   cursor: not-allowed;
+}
+
+/* App Opening Splash Screen */
+.vibez-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: radial-gradient(circle at 50% 42%, #0e2418 0%, #070908 65%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  transition: opacity 0.38s ease, visibility 0.38s ease;
+}
+.vibez-splash.hide {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.vibez-splash-logo {
+  width: 76px;
+  height: 76px;
+  border-radius: 20px;
+  box-shadow: 0 0 42px rgba(30, 215, 96, 0.42);
+  animation: vibez-pop 0.65s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.vibez-splash-name {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  color: #eef3f0;
+  animation: vibez-fade-up 0.55s ease 0.12s both;
+}
+.vibez-splash-tag {
+  font-size: 12px;
+  color: #98a49d;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  animation: vibez-fade-up 0.55s ease 0.22s both;
+}
+@keyframes vibez-pop {
+  from { opacity: 0; transform: scale(0.76); }
+  to   { opacity: 1; transform: scale(1); }
+}
+@keyframes vibez-fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 
 /* Header */
@@ -43,7 +91,6 @@ button:disabled {
   border-bottom: 1px solid var(--border-subtle);
 }
 
-/* Search Input (lives strictly inside Search tab) */
 .search-input {
   flex: 1;
   min-width: 0;
@@ -56,14 +103,13 @@ button:disabled {
   font-size: var(--text-base);
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
-
 .search-input:focus {
   outline: none;
   border-color: var(--accent);
   background: var(--bg-card-hover);
 }
 
-/* Mounted Pages: independent history & scroll preservation */
+/* Mounted Pages */
 .page {
   position: fixed;
   inset: 0;
@@ -75,49 +121,16 @@ button:disabled {
   pointer-events: none;
   transition: opacity 0.16s ease, visibility 0.16s ease;
 }
-
 .page.show {
   opacity: 1;
   visibility: visible;
   pointer-events: auto;
 }
-
 .page.search-page {
   padding-top: calc(env(safe-area-inset-top) + var(--sp-2));
 }
 
-/* Desktop Sidebar */
-.desktop-sidebar {
-  display: none;
-}
-
-@media (min-width: 768px) {
-  .desktop-sidebar {
-    display: flex;
-    position: fixed;
-    top: 0;
-    left: 0;
-    bottom: var(--desktop-bar-h);
-    width: var(--sidebar-w);
-    z-index: 30;
-    background: #0b0e0c;
-    border-right: 1px solid var(--border-subtle);
-    flex-direction: column;
-    padding: var(--sp-5) var(--sp-3);
-    gap: var(--sp-5);
-  }
-  .app-header {
-    left: var(--sidebar-w);
-    padding: var(--sp-3) var(--sp-6);
-  }
-  .page {
-    left: var(--sidebar-w);
-    padding: calc(var(--header-h) + var(--sp-4)) 0 calc(var(--desktop-bar-h) + var(--sp-6));
-  }
-  .page.search-page {
-    padding-top: var(--sp-4);
-  }
-}
+.desktop-sidebar { display: none; }
 
 /* Mobile Docked Mini-Player */
 .mini-player {
@@ -150,12 +163,11 @@ button:disabled {
   padding-bottom: env(safe-area-inset-bottom);
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  background: rgba(11, 14, 12, 0.94);
+  background: rgba(11, 14, 12, 0.96);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border-top: 1px solid var(--border-subtle);
 }
-
 .tabs button {
   background: none;
   border: 0;
@@ -170,12 +182,37 @@ button:disabled {
   min-height: 48px;
   transition: color 0.15s ease;
 }
+.tabs button.active { color: var(--accent); }
 
-.tabs button.active {
-  color: var(--accent);
+/* Desktop breakpoint: strictly hide mobile tabs & mini-player */
+@media (min-width: 768px) {
+  .tabs, .mini-player { display: none !important; }
+  .desktop-sidebar {
+    display: flex;
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: var(--desktop-bar-h);
+    width: var(--sidebar-w);
+    z-index: 30;
+    background: #0b0e0c;
+    border-right: 1px solid var(--border-subtle);
+    flex-direction: column;
+    padding: var(--sp-5) var(--sp-3);
+    gap: var(--sp-5);
+  }
+  .app-header {
+    left: var(--sidebar-w);
+    padding: var(--sp-3) var(--sp-6);
+  }
+  .page {
+    left: var(--sidebar-w);
+    padding: calc(var(--header-h) + var(--sp-4)) 0 calc(var(--desktop-bar-h) + var(--sp-6));
+  }
+  .page.search-page { padding-top: var(--sp-4); }
 }
 
-/* Stage 4: Balanced Full-Screen Now Playing */
+/* Full-Screen Balanced Now Playing */
 .player {
   position: fixed;
   inset: 0;
@@ -185,7 +222,10 @@ button:disabled {
   background: #070908;
   display: flex;
   flex-direction: column;
-  padding: calc(env(safe-area-inset-top) + var(--sp-3)) var(--sp-5) calc(env(safe-area-inset-bottom) + var(--sp-4));
+  padding: calc(env(safe-area-inset-top) + 14px) 16px calc(env(safe-area-inset-bottom) + 16px);
+}
+@media (min-width: 768px) {
+  .player { padding: 20px 28px 24px; }
 }
 
 .player-ambient {
@@ -196,9 +236,8 @@ button:disabled {
   background-size: cover;
   background-position: center;
   filter: blur(72px) saturate(1.15);
-  opacity: 0.2;
+  opacity: 0.22;
 }
-
 .player-scrim {
   position: absolute;
   inset: 0;
@@ -208,33 +247,27 @@ button:disabled {
     radial-gradient(circle at 50% 24%, rgba(30, 215, 96, 0.1) 0%, transparent 56%),
     linear-gradient(180deg, rgba(7, 9, 8, 0.72) 0%, rgba(7, 9, 8, 0.88) 60%, rgba(5, 7, 6, 0.97) 100%);
 }
-
 .player-art {
-  width: min(74vw, 34dvh);
-  max-width: 340px;
+  width: min(72vw, 31dvh);
+  max-width: 320px;
   aspect-ratio: 1;
   border-radius: var(--radius-lg);
   object-fit: cover;
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
   border: 1px solid rgba(255, 255, 255, 0.08);
 }
-
 @media (min-width: 768px) {
-  .player-art {
-    width: min(34vw, 38dvh);
-    max-width: 360px;
-  }
+  .player-art { width: min(32vw, 36dvh); max-width: 340px; }
 }
 
 .controls-glass {
-  background: rgba(15, 20, 17, 0.76);
+  background: rgba(15, 20, 17, 0.78);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-xl);
   padding: var(--sp-4);
 }
-
 .play-btn {
   width: 52px;
   height: 52px;
@@ -249,17 +282,9 @@ button:disabled {
   cursor: pointer;
   transition: transform 0.12s ease, background-color 0.15s ease;
 }
+.play-btn:hover { background: var(--accent-hover); transform: scale(1.04); }
+.play-btn:active { transform: scale(0.96); }
 
-.play-btn:hover {
-  background: var(--accent-hover);
-  transform: scale(1.04);
-}
-
-.play-btn:active {
-  transform: scale(0.96);
-}
-
-/* Range inputs */
 .vibez-range {
   -webkit-appearance: none;
   appearance: none;
@@ -270,59 +295,20 @@ button:disabled {
   cursor: pointer;
 }
 
-/* Stage 6: Smooth GPU-only scroll depth for long song lists */
 .song-stack {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
 }
-
 .song-stack .song-row {
   position: relative;
   border-radius: var(--radius-md);
-  will-change: transform, opacity;
-}
-
-@supports (animation-timeline: view()) {
-  .song-stack.animated .song-row {
-    animation: vibez-stack-card linear both;
-    animation-timeline: view();
-    animation-range: cover 0% cover 100%;
-  }
-  .song-stack.animated .song-row .song-title-unwrap {
-    animation: vibez-title-unwrap linear both;
-    animation-timeline: view();
-    animation-range: entry 5% cover 24%;
-  }
-}
-
-@keyframes vibez-stack-card {
-  0%   { opacity: 0.45; transform: translateY(16px) scale(0.97); }
-  12%  { opacity: 1;    transform: translateY(0) scale(1); }
-  88%  { opacity: 1;    transform: translateY(0) scale(1); }
-  100% { opacity: 0.65; transform: translateY(-6px) scale(0.98); }
-}
-
-@keyframes vibez-title-unwrap {
-  from { clip-path: inset(0 100% 0 0); }
-  to   { clip-path: inset(0 0 0 0); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .song-stack.animated .song-row,
-  .song-stack.animated .song-row .song-title-unwrap {
-    animation: none !important;
-    transform: none !important;
-    opacity: 1 !important;
-    clip-path: none !important;
-  }
 }
 
 @keyframes vibez-shimmer {
   0% { background-position: -200% 0; }
   100% { background-position: 200% 0; }
 }
-
 .shimmer {
   background: linear-gradient(90deg, rgba(255,255,255,0.04) 25%, rgba(30,215,96,0.1) 50%, rgba(255,255,255,0.04) 75%);
   background-size: 200% 100%;
