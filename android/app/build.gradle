@@ -25,6 +25,7 @@ android {
     signingConfigs { vibez { storeFile file("vibez-permanent.jks"); storePassword "vibez1234"; keyAlias "vibezkey"; keyPassword "vibez1234" } }
     buildTypes {
         debug { if (file("vibez-permanent.jks").exists()) signingConfig signingConfigs.vibez }
+        debug { if (file("vibez-permanent.jks").exists()) signingConfig signingConfigs.vibez }
         release {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
