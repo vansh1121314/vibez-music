@@ -1,4 +1,4 @@
-﻿name: Build VibeZ (Android + Windows)
+name: Build VibeZ (Android + Windows)
 
 on:
   push:

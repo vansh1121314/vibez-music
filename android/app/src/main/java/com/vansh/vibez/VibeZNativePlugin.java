@@ -1,4 +1,4 @@
-﻿package com.vansh.vibez;
+package com.vansh.vibez;
 
 import android.Manifest;
 import android.content.Context;
