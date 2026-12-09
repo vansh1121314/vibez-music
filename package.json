@@ -13,6 +13,7 @@
     "@capacitor/android": "^9.0.0",
     "@capacitor/cli": "^9.0.0",
     "@capacitor/core": "^9.0.0",
+    "@capacitor/haptics": "^9.0.0",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/plugin-http": "^2.10.0",
     "crypto-js": "^4.2.0",

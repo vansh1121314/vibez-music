@@ -1,6 +1,10 @@
 package com.vansh.vibez;
 
 import android.Manifest;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import androidx.core.app.NotificationCompat;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -74,6 +78,34 @@ public class VibeZNativePlugin extends Plugin {
         } else if (tries < 30) {
             mainHandler.postDelayed(() -> waitForService(r, tries + 1), 50);
         }
+    }
+
+    @PluginMethod
+    public void notifyUpdateAvailable(PluginCall call) {
+        String versionName = call.getString("versionName", "New version");
+        try {
+            Context ctx = getContext();
+            String chId = "vibez_updates_channel";
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    NotificationChannel ch = new NotificationChannel(chId, "VibeZ Updates", NotificationManager.IMPORTANCE_HIGH);
+                    nm.createNotificationChannel(ch);
+                }
+                Intent openIntent = new Intent(ctx, MainActivity.class);
+                openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                PendingIntent pi = PendingIntent.getActivity(ctx, 991, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                NotificationCompat.Builder nb = new NotificationCompat.Builder(ctx, chId)
+                        .setSmallIcon(ctx.getApplicationInfo().icon)
+                        .setContentTitle("VibeZ " + versionName + " is ready")
+                        .setContentText("Tap to open VibeZ and install the latest update.")
+                        .setPriority(NotificationCompat.PRIORITY_HIGH)
+                        .setAutoCancel(true)
+                        .setContentIntent(pi);
+                nm.notify(9901, nb.build());
+            }
+        } catch (Exception ignored) {}
+        call.resolve();
     }
 
     @PluginMethod

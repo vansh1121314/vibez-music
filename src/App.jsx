@@ -1,8 +1,10 @@
-﻿import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import { apiMusic, inferMoodFromLyrics } from './api.js';
 import { rankSongs, enforceDiversity, dedupeOnePerAlbum } from './utils/rankSongs.js';
 import { searchMusic } from './utils/searchMusic.js';
 import { isAndroidNative, VibeZNative } from './utils/nativeAudio.js';
+import { tapHaptic } from './utils/haptics.js';
+import { extractDominantColor } from './utils/extractColor.js';
 import {
   loadBrain,
   saveOnboarding,
@@ -285,6 +287,36 @@ export default function App() {
     return () => { clearTimeout(t); clearInterval(clk); };
   }, []);
 
+  const checkForAppUpdate = useCallback(async (manual = false) => {
+    if (!nativeAndroid) return;
+    try {
+      const cur = await VibeZNative.getAppVersion();
+      const curCode = Number(cur?.versionCode) || 1;
+      const res = await fetch(`https://api.github.com/repos/vansh1121314/vibez-music/releases/latest?t=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (!res.ok) return;
+      const rel = await res.json();
+      const tag = String(rel?.tag_name || '');
+      const match = tag.match(/build\.(\d+)/i);
+      const latestCode = match ? parseInt(match[1], 10) : 0;
+      const apkAsset = (rel?.assets || []).find((a) => String(a?.name || '').endsWith('.apk'));
+      if (apkAsset?.browser_download_url && latestCode > curCode) {
+        const info = {
+          versionName: rel.name || tag,
+          versionCode: latestCode,
+          notes: rel.body || 'New improvements and bug fixes are ready.',
+          url: apkAsset.browser_download_url,
+        };
+        setAppUpdate(info);
+        VibeZNative.notifyUpdateAvailable({ versionName: info.versionName }).catch(() => {});
+      } else if (manual) {
+        alert(`You are on the latest version (Build #${curCode}).`);
+      }
+    } catch {}
+  }, [nativeAndroid]);
+
   // Check for new public GitHub Release automatically whenever Android app opens
   useEffect(() => {
     if (!nativeAndroid) return;
@@ -294,29 +326,11 @@ export default function App() {
         progSub = await VibeZNative.addListener('updateProgress', (ev) => {
           if (typeof ev?.percent === 'number') setUpdatePct(ev.percent);
         });
-        const cur = await VibeZNative.getAppVersion();
-        const curCode = Number(cur?.versionCode) || 1;
-        const res = await fetch('https://api.github.com/repos/vansh1121314/vibez-music/releases/latest', {
-          headers: { Accept: 'application/vnd.github+json' },
-        });
-        if (!res.ok) return;
-        const rel = await res.json();
-        const tag = String(rel?.tag_name || '');
-        const match = tag.match(/build\.(\d+)/i);
-        const latestCode = match ? parseInt(match[1], 10) : 0;
-        const apkAsset = (rel?.assets || []).find((a) => String(a?.name || '').endsWith('.apk'));
-        if (apkAsset?.browser_download_url && latestCode > curCode) {
-          setAppUpdate({
-            versionName: rel.name || tag,
-            versionCode: latestCode,
-            notes: rel.body || 'New improvements and bug fixes are ready.',
-            url: apkAsset.browser_download_url,
-          });
-        }
       } catch {}
+      checkForAppUpdate(false);
     })();
     return () => { progSub?.remove(); };
-  }, [nativeAndroid]);
+  }, [nativeAndroid, checkForAppUpdate]);
 
   const handleInstallUpdate = async () => {
     if (!appUpdate?.url || updatingApk) return;
@@ -485,9 +499,25 @@ export default function App() {
 
   useEffect(() => {
     const close = () => setMenu(null);
+    const onPress = (e) => {
+      if (e.target?.closest?.('button, [role="button"], a')) tapHaptic();
+    };
     window.addEventListener('click', close);
-    return () => window.removeEventListener('click', close);
+    window.addEventListener('pointerdown', onPress, { passive: true });
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('pointerdown', onPress);
+    };
   }, []);
+
+  // Update matte background glow from current album art dominant color
+  useEffect(() => {
+    let alive = true;
+    extractDominantColor(current?.image, current?.mood || 'chill').then((rgb) => {
+      if (alive && rgb) document.documentElement.style.setProperty('--dominant-rgb', rgb);
+    });
+    return () => { alive = false; };
+  }, [current?.image, current?.mood]);
 
   // Stage 3 & 3.1: Non-blocking, deduplicated Home Discovery Loader
   const loadHomeSections = useCallback((currentBrain = brain) => {
@@ -818,18 +848,18 @@ export default function App() {
     if (!stack.length) return null;
     const page = stack[stack.length - 1];
     return (
-      <div className="px-4 md:px-6 py-4 space-y-4">
+      <div className="px-5 md:px-7 py-5 space-y-5">
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={() => popTabPage(tabName)}
-            className="h-9 px-3.5 rounded-lg bg-[#141916] border border-white/10 text-[13px] font-medium hover:bg-[#1b221e]"
+            className="pressable surface-btn px-4 text-[14px] font-semibold text-[#f2f5f3]"
           >
             &larr; Back
           </button>
           <div className="min-w-0">
             <h2 className="text-[20px] font-bold truncate">{page.title}</h2>
-            {page.subtitle && <p className="text-[12px] text-[#98a49d] truncate">{page.subtitle}</p>}
+            {page.subtitle && <p className="text-[14px] leading-[1.3] text-[#f2f5f3]/60 truncate">{page.subtitle}</p>}
           </div>
         </div>
         {page.loading ? (
@@ -856,7 +886,8 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#090b0a] text-[#eef3f0]">
+    <div className="min-h-screen bg-[#080a09] text-[#f2f5f3]">
+      <div className="app-bg-glow" aria-hidden="true" />
       <div className={'vibez-splash' + (showSplash ? '' : ' hide')}>
         <img src="/logo.svg" alt="VibeZ" className="vibez-splash-logo" />
         <div className="vibez-splash-name">VibeZ</div>
@@ -903,7 +934,7 @@ export default function App() {
         <div className="flex items-center justify-between px-2">
           <div className="flex items-center gap-2.5">
             <img src="/logo.svg" alt="VibeZ" className="w-7 h-7 rounded-md" />
-            <span className="text-[18px] font-bold tracking-tight">VibeZ</span>
+            <span className="text-[23px] font-bold leading-[1.3] tracking-[-0.02em] tracking-tight">VibeZ</span>
           </div>
           <button
             type="button"
@@ -926,7 +957,7 @@ export default function App() {
               type="button"
               onClick={() => setActiveTab(id)}
               className={
-                'flex items-center gap-3 px-3 h-10 rounded-lg text-[14px] font-medium transition ' +
+                'pressable flex items-center gap-3 px-4 min-h-[48px] rounded-[20px] text-[15px] font-semibold ' +
                 (activeTab === id ? 'bg-[#1ed760]/12 text-[#1ed760]' : 'text-[#98a49d] hover:text-white hover:bg-white/[0.05]')
               }
             >
@@ -957,7 +988,7 @@ export default function App() {
         )}
 
         <div className="mt-auto p-3 rounded-xl bg-[#141916] border border-white/[0.06]">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#1ed760]">Your taste</p>
+          <p className="text-[12px] font-semibold uppercase tracking-wider text-[#f2f5f3]/60">Your taste</p>
           <p className="text-[13px] text-[#eef3f0] mt-1 truncate">{summary.topArtist || 'Exploring'}</p>
           <p className="text-[11px] text-[#98a49d] mt-0.5">{slotCopy.title}</p>
         </div>
@@ -977,7 +1008,7 @@ export default function App() {
               type="button"
               onClick={() => { setActiveTab('search'); setTimeout(() => searchInputRef.current?.focus(), 80); }}
               aria-label="Open Search"
-              className="w-10 h-10 rounded-lg bg-[#141916] border border-white/[0.08] flex items-center justify-center text-[#eef3f0] hover:border-[#1ed760]/40"
+              className="pressable surface-btn w-12 h-12 flex items-center justify-center text-[#f2f5f3]"
             >
               <IconSearch className="w-4 h-4" />
             </button>
@@ -985,7 +1016,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="h-9 px-3 rounded-lg bg-[#141916] border border-white/[0.08] text-[13px] font-medium flex items-center gap-1.5 hover:bg-[#1b221e]"
+              className="pressable surface-btn px-4 text-[14px] font-semibold flex items-center gap-2 text-[#f2f5f3]"
             >
               <IconSettings /> Settings
             </button>
@@ -996,7 +1027,7 @@ export default function App() {
       {/* TAB 1: HOME — Structured Music Discovery Hierarchy */}
       <section className={`page ${activeTab === 'home' ? 'show' : ''}`}>
         {tabStacks.home.length > 0 ? renderSubPage('home') : (
-          <div className="px-4 md:px-6 py-4 space-y-8 max-w-6xl">
+          <div className="px-5 md:px-7 py-5 space-y-8 max-w-6xl">
             {playError && current && (
               <div className="px-4 py-3 rounded-xl bg-red-950/60 border border-red-500/30 flex items-center justify-between text-[13px]">
                 <span className="text-red-200">{playError}</span>
@@ -1022,10 +1053,10 @@ export default function App() {
                   type="button"
                   onClick={() => setHomeMood(chip.id)}
                   className={
-                    'h-8 px-3.5 rounded-full text-[12px] font-semibold shrink-0 transition border ' +
+                    'pressable min-h-[48px] px-5 rounded-full text-[14px] font-semibold shrink-0 ' +
                     (homeMood === chip.id
-                      ? 'bg-[#1ed760] text-[#05140a] border-[#1ed760]'
-                      : 'bg-[#141916] text-[#eef3f0] border-white/[0.08] hover:bg-[#1b221e]')
+                      ? 'bg-[#1ed760] text-[#05140a] shadow-md'
+                      : 'surface-tile text-[#f2f5f3]')
                   }
                 >
                   {chip.label}
@@ -1038,11 +1069,11 @@ export default function App() {
               <section>
                 <div className="flex items-center justify-between mb-3">
                   <div>
-                    <h2 className="text-[18px] font-bold">Listen again &bull; {slotCopy.title}</h2>
-                    <p className="text-[12px] text-[#98a49d]">{slotCopy.subtitle}</p>
+                    <h2 className="text-[23px] font-bold leading-[1.3] tracking-[-0.02em]">Listen again &bull; {slotCopy.title}</h2>
+                    <p className="text-[14px] leading-[1.3] text-[#f2f5f3]/60">{slotCopy.subtitle}</p>
                   </div>
                 </div>
-                <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
                   {(homeMood === 'All'
                     ? summary.recentSongs
                     : summary.recentSongs.filter((s) => (s.mood || 'chill') === homeMood.toLowerCase() || (homeMood === 'Relax' && s.mood === 'chill') || (homeMood === 'Energize' && s.mood === 'action'))
@@ -1054,15 +1085,15 @@ export default function App() {
                       onClick={() => playSong(s, summary.recentSongs)}
                       onKeyDown={(e) => { if (e.key === 'Enter') playSong(s, summary.recentSongs); }}
                       onContextMenu={(e) => openContextMenu(e, s)}
-                      className="group flex items-center gap-3 h-14 pr-3 rounded-lg bg-[#141916] hover:bg-[#1b221e] border border-white/[0.05] overflow-hidden cursor-pointer transition"
+                      className="pressable group flex items-center gap-3.5 min-h-[68px] p-2 pr-3.5 rounded-[24px] surface-tile overflow-hidden cursor-pointer"
                     >
-                      <img src={s.image} alt="" className="w-14 h-14 object-cover shrink-0 bg-[#18201b]" />
+                      <img src={s.image} alt="" className="w-13 h-13 rounded-[16px] object-cover shrink-0 bg-white/[0.06]" />
                       <div className="flex-1 min-w-0">
-                        <p className={'text-[13px] font-semibold truncate ' + (current?.id === s.id ? 'text-[#1ed760]' : 'text-[#eef3f0]')}>{s.title}</p>
-                        <p className="text-[11px] text-[#98a49d] truncate">{s.artist}</p>
+                        <p className={'text-[17px] font-semibold leading-[1.3] truncate ' + (current?.id === s.id ? 'text-[#1ed760]' : 'text-[#f2f5f3]')}>{s.title}</p>
+                        <p className="text-[14px] leading-[1.3] text-[#f2f5f3]/60 truncate mt-0.5">{s.artist}</p>
                       </div>
-                      <span className="opacity-0 group-hover:opacity-100 w-7 h-7 rounded-full bg-[#1ed760] text-[#05140a] flex items-center justify-center shrink-0 transition">
-                        <IconPlay className="w-3.5 h-3.5" />
+                      <span className="opacity-0 group-hover:opacity-100 w-10 h-10 rounded-full bg-[#1ed760] text-[#05140a] flex items-center justify-center shrink-0 transition">
+                        <IconPlay className="w-4 h-4" />
                       </span>
                     </div>
                   ))}
@@ -1103,10 +1134,10 @@ export default function App() {
                   {mfyList.length > 0 && (
                     <section>
                       <div className="mb-3">
-                        <h2 className="text-[18px] font-bold">Made for you</h2>
-                        <p className="text-[12px] text-[#98a49d]">{summary.reason}</p>
+                        <h2 className="text-[23px] font-bold leading-[1.3] tracking-[-0.02em]">Made for you</h2>
+                        <p className="text-[14px] leading-[1.3] text-[#f2f5f3]/60">{summary.reason}</p>
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5 sm:gap-4">
                         {mfyList.slice(0, 5).map((s) => (
                           <MediaCard
                             key={s.id}
@@ -1124,13 +1155,13 @@ export default function App() {
                   {/* 3. Trending in Your Region */}
                   <section>
                     <div className="mb-3">
-                      <h2 className="text-[18px] font-bold">Trending in India</h2>
-                      <p className="text-[12px] text-[#98a49d]">Top regional charts tuned to your taste</p>
+                      <h2 className="text-[23px] font-bold leading-[1.3] tracking-[-0.02em]">Trending in India</h2>
+                      <p className="text-[14px] leading-[1.3] text-[#f2f5f3]/60">Top regional charts tuned to your taste</p>
                     </div>
                     {homeStatus.regional ? (
                       <CardGridSkeleton count={5} />
                     ) : (
-                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5 sm:gap-4">
                         {(regList.length ? regList : trendingRegional).slice(0, 5).map((s) => (
                           <MediaCard
                             key={s.id}
@@ -1149,10 +1180,10 @@ export default function App() {
                   {newList.length > 0 && (
                     <section>
                       <div className="mb-3">
-                        <h2 className="text-[18px] font-bold">New releases</h2>
-                        <p className="text-[12px] text-[#98a49d]">Fresh drops from the last 90 days</p>
+                        <h2 className="text-[23px] font-bold leading-[1.3] tracking-[-0.02em]">New releases</h2>
+                        <p className="text-[14px] leading-[1.3] text-[#f2f5f3]/60">Fresh drops from the last 90 days</p>
                       </div>
-                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5 sm:gap-4">
                         {newList.slice(0, 5).map((s) => (
                           <MediaCard
                             key={s.id}
@@ -1171,13 +1202,13 @@ export default function App() {
                   {/* 5. Global Hits & Mood Explorer */}
                   <section>
                     <div className="mb-3">
-                      <h2 className="text-[18px] font-bold">Global hits</h2>
-                      <p className="text-[12px] text-[#98a49d]">International chart toppers</p>
+                      <h2 className="text-[23px] font-bold leading-[1.3] tracking-[-0.02em]">Global hits</h2>
+                      <p className="text-[14px] leading-[1.3] text-[#f2f5f3]/60">International chart toppers</p>
                     </div>
                     {homeStatus.global ? (
                       <CardGridSkeleton count={5} />
                     ) : (
-                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5 sm:gap-4">
                         {(globList.length ? globList : trendingGlobal).slice(0, 5).map((s) => (
                           <MediaCard
                             key={s.id}
@@ -1198,8 +1229,8 @@ export default function App() {
             {/* 8. User Playlists & Collections */}
             {summary.playlists.length > 0 && (
               <section>
-                <h2 className="text-[18px] font-bold mb-3">Your collections</h2>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                <h2 className="text-[23px] font-bold leading-[1.3] tracking-[-0.02em] mb-3">Your collections</h2>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5 sm:gap-4">
                   {summary.playlists.map((pl) => (
                     <MediaCard
                       key={pl.id}
@@ -1221,7 +1252,7 @@ export default function App() {
       {/* TAB 2: SEARCH */}
       <section className={`page search-page ${activeTab === 'search' ? 'show' : ''}`}>
         {tabStacks.search.length > 0 ? renderSubPage('search') : (
-          <div className="px-4 md:px-6 py-2 space-y-6 max-w-6xl">
+          <div className="px-5 md:px-7 py-4 space-y-6 max-w-6xl">
             <div className="sticky top-0 z-20 bg-[#090b0a]/95 backdrop-blur-md py-2">
               <SearchInput
                 inputRef={searchInputRef}
@@ -1258,8 +1289,8 @@ export default function App() {
                 )}
 
                 <section>
-                  <h2 className="text-[16px] font-bold mb-3">Browse genres</h2>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em] mb-3">Browse genres</h2>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5 sm:gap-4">
                     {GENRES.map((g) => (
                       <GenreTile
                         key={g.name}
@@ -1281,7 +1312,7 @@ export default function App() {
             ) : (
               <div className="space-y-7">
                 {!searchData.hasOriginal && searchData.mixedSongs.length > 0 && (
-                  <div className="px-3.5 py-2.5 rounded-xl bg-[#141916] border border-white/[0.08] text-[12px] text-[#98a49d]">
+                  <div className="px-3.5 py-2.5 rounded-xl bg-[#141916] border border-white/[0.08] text-[14px] leading-[1.3] text-[#f2f5f3]/60">
                     No original release matched &quot;{query}&quot; — showing best available mixed results.
                   </div>
                 )}
@@ -1296,7 +1327,7 @@ export default function App() {
                 {/* 1. Official Original Songs */}
                 {searchData.originalSongs.length > 0 && (
                   <section>
-                    <h2 className="text-[16px] font-bold mb-2.5">Songs</h2>
+                    <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em] mb-2.5">Songs</h2>
                     <div className="song-stack animated">
                       {searchData.originalSongs.slice(0, 8).map((s) => (
                         <SongRow
@@ -1316,7 +1347,7 @@ export default function App() {
                 {/* 2. Verified Artist & Top Official Releases */}
                 {searchData.artist && searchData.artistSongs.length > 0 && (
                   <section className="space-y-3">
-                    <h2 className="text-[16px] font-bold">Artist</h2>
+                    <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em]">Artist</h2>
                     <div
                       role="button"
                       tabIndex={0}
@@ -1327,7 +1358,7 @@ export default function App() {
                       <img src={searchData.artist.image || searchData.artistSongs[0]?.image} alt={searchData.artist.name} className="w-14 h-14 rounded-full object-cover shrink-0" />
                       <div className="flex-1 min-w-0">
                         <p className="text-[15px] font-bold truncate">{searchData.artist.name}</p>
-                        <p className="text-[12px] text-[#98a49d]">Official Artist Profile</p>
+                        <p className="text-[14px] leading-[1.3] text-[#f2f5f3]/60">Official Artist Profile</p>
                       </div>
                       <button
                         type="button"
@@ -1356,7 +1387,7 @@ export default function App() {
                 {/* Fallback Mixed Songs */}
                 {!searchData.hasOriginal && searchData.mixedSongs.length > 0 && (
                   <section>
-                    <h2 className="text-[16px] font-bold mb-2.5">Mixed results</h2>
+                    <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em] mb-2.5">Mixed results</h2>
                     <div className="song-stack animated">
                       {searchData.mixedSongs.slice(0, 10).map((s) => (
                         <SongRow
@@ -1376,8 +1407,8 @@ export default function App() {
                 {/* 3. Official Albums */}
                 {searchData.albums.length > 0 && (
                   <section>
-                    <h2 className="text-[16px] font-bold mb-3">Albums</h2>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                    <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em] mb-3">Albums</h2>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5 sm:gap-4">
                       {searchData.albums.map((alb) => (
                         <MediaCard
                           key={alb.id}
@@ -1394,8 +1425,8 @@ export default function App() {
                 {/* 4. Official Editorial Playlists */}
                 {searchData.officialPlaylists.length > 0 && (
                   <section>
-                    <h2 className="text-[16px] font-bold mb-3">Official playlists</h2>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                    <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em] mb-3">Official playlists</h2>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5 sm:gap-4">
                       {searchData.officialPlaylists.map((pl) => (
                         <PlaylistCard key={pl.id} playlist={pl} onClick={() => { saveRecentSearch(query); openPlaylistPage('search', pl); }} />
                       ))}
@@ -1407,10 +1438,10 @@ export default function App() {
                 {searchData.fanPlaylists.length > 0 && (
                   <section>
                     <div className="mb-3">
-                      <h2 className="text-[16px] font-bold">Fan playlists</h2>
-                      <p className="text-[12px] text-[#98a49d]">Unofficial &amp; listener-curated playlists</p>
+                      <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em]">Fan playlists</h2>
+                      <p className="text-[14px] leading-[1.3] text-[#f2f5f3]/60">Unofficial &amp; listener-curated playlists</p>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5 sm:gap-4">
                       {searchData.fanPlaylists.map((pl) => (
                         <PlaylistCard key={pl.id} playlist={pl} onClick={() => { saveRecentSearch(query); openPlaylistPage('search', pl); }} />
                       ))}
@@ -1426,9 +1457,9 @@ export default function App() {
       {/* TAB 3: LIBRARY (Liked Songs live ONLY here) */}
       <section className={`page ${activeTab === 'library' ? 'show' : ''}`}>
         {tabStacks.library.length > 0 ? renderSubPage('library') : (
-          <div className="px-4 md:px-6 py-4 space-y-8 max-w-6xl">
+          <div className="px-5 md:px-7 py-5 space-y-8 max-w-6xl">
             <section>
-              <h2 className="text-[16px] font-bold mb-3">Liked Songs ({summary.likedSongs.length})</h2>
+              <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em] mb-3">Liked Songs ({summary.likedSongs.length})</h2>
               {summary.likedSongs.length === 0 ? (
                 <p className="text-[13px] text-[#98a49d]">Tap the heart on any song to save it here.</p>
               ) : (
@@ -1450,8 +1481,8 @@ export default function App() {
 
             {summary.playlists.length > 0 && (
               <section>
-                <h2 className="text-[16px] font-bold mb-3">Your playlists</h2>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em] mb-3">Your playlists</h2>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5 sm:gap-4">
                   {summary.playlists.map((pl) => (
                     <MediaCard
                       key={pl.id}
@@ -1467,7 +1498,7 @@ export default function App() {
 
             {summary.recentSongs.length > 0 && (
               <section>
-                <h2 className="text-[16px] font-bold mb-3">Recently played</h2>
+                <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em] mb-3">Recently played</h2>
                 <div className="song-stack animated">
                   {summary.recentSongs.map((s) => (
                     <SongRow
@@ -1552,10 +1583,10 @@ export default function App() {
 
       {/* Desktop Up Next Queue Drawer */}
       {queueOpen && (
-        <div className="hidden md:flex fixed right-0 top-0 bottom-20 w-80 bg-[#0d110e] border-l border-white/[0.08] z-40 p-4 flex-col">
+        <div className="hidden md:flex fixed right-0 top-0 bottom-[88px] w-96 glass-sheet z-40 p-5 flex-col">
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-[15px] font-bold">Up Next ({queue.length})</h3>
-            <button type="button" onClick={() => setQueueOpen(false)} className="text-[12px] text-[#98a49d] hover:text-white">Close</button>
+            <button type="button" onClick={() => setQueueOpen(false)} className="text-[14px] leading-[1.3] text-[#f2f5f3]/60 hover:text-white">Close</button>
           </div>
           <div className="flex-1 overflow-y-auto song-stack">
             {queue.map((s) => (
@@ -1624,11 +1655,11 @@ export default function App() {
       {/* Automatic In-App Update Popup when opening VibeZ on Android */}
       {appUpdate && (
         <div className="fixed inset-0 z-[95] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-[#111513] border border-[#1ed760]/35 rounded-2xl p-5 space-y-4 shadow-2xl">
+          <div className="w-full max-w-sm glass-sheet rounded-[28px] p-6 space-y-5">
             <div className="flex items-center gap-3">
               <img src="/logo.svg" alt="VibeZ" className="w-11 h-11 rounded-xl shrink-0" />
               <div>
-                <p className="text-[11px] uppercase tracking-wider text-[#1ed760] font-semibold">Update available</p>
+                <p className="text-[12px] uppercase tracking-wider text-[#f2f5f3]/60 font-semibold">Update available</p>
                 <h2 className="text-[17px] font-bold text-[#eef3f0]">{appUpdate.versionName}</h2>
               </div>
             </div>
@@ -1677,9 +1708,9 @@ export default function App() {
       {/* Settings Modal */}
       {settingsOpen && (
         <div onClick={() => setSettingsOpen(false)} className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md bg-[#111513] border border-white/10 rounded-2xl p-5 space-y-4">
+          <div onClick={(e) => e.stopPropagation()} className="w-full max-w-md glass-sheet rounded-[28px] p-6 space-y-5">
             <div className="flex items-center justify-between">
-              <h2 className="text-[16px] font-bold">Settings</h2>
+              <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em]">Settings</h2>
               <button type="button" onClick={() => setSettingsOpen(false)} className="text-[13px] text-[#98a49d] hover:text-white">Done</button>
             </div>
             <button
@@ -1690,7 +1721,7 @@ export default function App() {
               Edit favourite languages &amp; artists
             </button>
             <div className="p-3 rounded-xl bg-[#141916] border border-white/[0.06] space-y-1.5">
-              <p className="text-[11px] uppercase tracking-wider text-[#1ed760] font-semibold">On-Device Queue Algorithm</p>
+              <p className="text-[12px] uppercase tracking-wider text-[#f2f5f3]/60 font-semibold">On-Device Queue Algorithm</p>
               <div className="grid grid-cols-3 gap-2 text-center pt-1">
                 <div className="p-2 rounded-lg bg-black/30">
                   <p className="text-[15px] font-bold">{summary.upNextPlayed}</p>
@@ -1706,9 +1737,19 @@ export default function App() {
                 </div>
               </div>
             </div>
+            {nativeAndroid && (
+              <button
+                type="button"
+                onClick={() => checkForAppUpdate(true)}
+                className="pressable surface-btn w-full px-4 text-[14px] font-semibold text-[#f2f5f3] flex items-center justify-between"
+              >
+                <span>Check for app updates</span>
+                <span className="text-[12px] text-[#1ed760]">GitHub Releases</span>
+              </button>
+            )}
             <div className="py-2 border-t border-white/[0.06]">
-              <p className="text-[11px] uppercase tracking-wider text-[#98a49d] mb-1">About</p>
-              <p className="text-[13px] text-[#eef3f0]">Enjoy and chill 💚 An app by Vansh Raval</p>
+              <p className="text-[12px] uppercase tracking-wider text-[#f2f5f3]/60 mb-1">About</p>
+              <p className="text-[14px] text-[#f2f5f3]">Enjoy and chill 💚 An app by Vansh Raval</p>
             </div>
             <a href="mailto:varshaners.1628@gmail.com" className="block w-full text-center py-2.5 rounded-lg bg-[#1ed760]/12 hover:bg-[#1ed760]/20 text-[13px] font-semibold text-[#1ed760]">
               Send feedback
@@ -1720,9 +1761,9 @@ export default function App() {
       {/* Optional Taste Personalisation Modal */}
       {tasteModalOpen && (
         <div onClick={() => setTasteModalOpen(false)} className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div onClick={(e) => e.stopPropagation()} className="w-full max-w-lg bg-[#111513] border border-white/10 rounded-2xl p-5 space-y-4 max-h-[88vh] overflow-y-auto">
+          <div onClick={(e) => e.stopPropagation()} className="w-full max-w-lg glass-sheet rounded-[28px] p-6 space-y-5 max-h-[88vh] overflow-y-auto">
             <div>
-              <h2 className="text-[18px] font-bold">Personalise your Home feed</h2>
+              <h2 className="text-[23px] font-bold leading-[1.3] tracking-[-0.02em]">Personalise your Home feed</h2>
               <p className="text-[13px] text-[#98a49d] mt-0.5">Pick up to 3 languages and artists.</p>
             </div>
             <div>
