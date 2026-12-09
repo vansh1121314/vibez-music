@@ -4,6 +4,7 @@ import CryptoJS from 'crypto-js';
 const DES_KEY = CryptoJS.enc.Utf8.parse('38346591');
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const responseCache = new Map();
+const collabCache = new Map();
 
 export function clearApiCache() {
   responseCache.clear();
@@ -32,12 +33,27 @@ function decryptUrl(enc) {
 
 export function inferMood(title = '', album = '', genre = '') {
   const txt = `${title} ${album} ${genre}`.toLowerCase();
-  if (/bhajan|aarti|shiv|ram|krishna|devotional|mantra|hanuman/.test(txt)) return 'devotional';
-  if (/ishq|pyar|love|dil|romant|tum|tere|sanam|mohabbat/.test(txt)) return 'romantic';
-  if (/sad|dard|bewafa|tanha|rona|broken|alone|yaad/.test(txt)) return 'sad';
-  if (/party|dance|club|dj|nach|beat|bass|hip hop|rap/.test(txt)) return 'party';
-  if (/war|action|fighter|dhurandhar|workout|gym|power|animal/.test(txt)) return 'action';
+  if (/bhajan|aarti|shiv|ram|krishna|devotional|mantra|hanuman|chalisa|stuti/.test(txt)) return 'devotional';
+  if (/ishq|pyar|love|dil|romant|tum|tere|sanam|mohabbat|jaan|rabba|humsafar|saiyaara/.test(txt)) return 'romantic';
+  if (/sad|dard|bewafa|tanha|rona|broken|alone|yaad|judai|alvida|tadap|aansu|khamosh/.test(txt)) return 'sad';
+  if (/party|dance|club|dj|nach|beat|bass|hip hop|rap|bhangra|patiala|swag|makhna/.test(txt)) return 'party';
+  if (/war|action|fighter|dhurandhar|workout|gym|power|animal|josh|zinda|aarambh/.test(txt)) return 'action';
+  if (/lofi|lo-fi|chill|unplugged|acoustic|ghazal|sufi|rain|monsoon|night|peace|ambient/.test(txt)) return 'chill';
   return 'chill';
+}
+
+export function inferMoodFromLyrics(lyricsText = '', fallback = 'chill') {
+  const txt = String(lyricsText || '').toLowerCase();
+  if (txt.length < 40) return fallback;
+  const scores = {
+    romantic: (txt.match(/\b(ishq|pyar|love|dil|sanam|mohabbat|baahon|saath|heart|forever|kiss)\b/g) || []).length,
+    sad: (txt.match(/\b(dard|aansu|tanha|judai|rona|yaad|toota|khoya|tears|alone|broken|pain|cry)\b/g) || []).length,
+    party: (txt.match(/\b(nach|dj|party|club|beat|raat bhar|dance|floor|drink|night out)\b/g) || []).length,
+    action: (txt.match(/\b(jeet|junoon|aag|toofan|josh|himmat|fight|fire|rise|power|king)\b/g) || []).length,
+    devotional: (txt.match(/\b(rab|khuda|ram|shiv|krishna|prabhu|bhakti|dua|prayer|lord)\b/g) || []).length,
+  };
+  const best = Object.entries(scores).sort((a, b) => b[1] - a[1])[0];
+  return best && best[1] >= 2 ? best[0] : fallback;
 }
 
 function extractRealDate(item) {
@@ -63,8 +79,9 @@ function mapSong(item) {
   const artists = primaryArtists.join(', ') || clean(m.music || item.subtitle) || 'Unknown Artist';
   const title = clean(item.title || item.song);
   const album = clean(m.album || item.album || 'Single');
-  const albumId = String(m.album_id || item.album_id || album.toLowerCase());
+  const albumId = String(m.album_id || item.album_id || '');
   const label = clean(m.label || item.label || '');
+  const musicDirector = clean(m.music || '');
 
   return {
     id: String(item.id),
@@ -72,6 +89,7 @@ function mapSong(item) {
     artist: clean(artists),
     primaryArtists: primaryArtists.length ? primaryArtists : [clean(artists).split(',')[0].trim()],
     allArtists: allArtists.length ? allArtists : [clean(artists).split(',')[0].trim()],
+    musicDirector,
     artistIds,
     album,
     albumId,
@@ -120,9 +138,7 @@ const getBase = () =>
 async function fetchJson(params, { signal, ttl = CACHE_TTL_MS } = {}) {
   const qs = new URLSearchParams(params).toString();
   const cached = responseCache.get(qs);
-  if (cached && Date.now() - cached.at < ttl) {
-    return cached.data;
-  }
+  if (cached && Date.now() - cached.at < ttl) return cached.data;
 
   const url = `${getBase()}?${qs}`;
   let res;
@@ -136,6 +152,43 @@ async function fetchJson(params, { signal, ttl = CACHE_TTL_MS } = {}) {
   const data = JSON.parse(text);
   responseCache.set(qs, { at: Date.now(), data });
   return data;
+}
+
+// Collaborative "People like you" signal via MusicBrainz + ListenBrainz similar artists
+export async function fetchCollaborativeArtists(artistName = '') {
+  const key = String(artistName || '').trim().toLowerCase();
+  if (!key) return [];
+  const hit = collabCache.get(key);
+  if (hit && Date.now() - hit.at < 30 * 60 * 1000) return hit.artists;
+
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2600);
+    const mbRes = await fetch(
+      `https://musicbrainz.org/ws/2/artist/?query=artist:${encodeURIComponent(key)}&limit=1&fmt=json`,
+      { headers: { Accept: 'application/json' }, signal: ctrl.signal }
+    );
+    const mbJson = await mbRes.json();
+    const mbid = mbJson?.artists?.[0]?.id;
+    if (!mbid) { clearTimeout(timer); return []; }
+
+    const lbRes = await fetch(
+      `https://labs.api.listenbrainz.org/similar-artists/json?artist_mbids=${encodeURIComponent(mbid)}&algorithm=session_based_days_1800_session_300_contribution_3_threshold_10_limit_100_filter_True_skip_30`,
+      { signal: ctrl.signal }
+    );
+    clearTimeout(timer);
+    if (!lbRes.ok) return [];
+    const lbData = await lbRes.json();
+    const rows = Array.isArray(lbData) ? lbData : lbData?.[0]?.similar_artists || [];
+    const artists = rows
+      .map((r) => clean(r.name || r.artist_name || ''))
+      .filter((n) => n && n.toLowerCase() !== key)
+      .slice(0, 4);
+    collabCache.set(key, { at: Date.now(), artists });
+    return artists;
+  } catch {
+    return [];
+  }
 }
 
 export async function apiMusic(action, params = {}, opts = {}) {
@@ -212,9 +265,7 @@ export async function apiMusic(action, params = {}, opts = {}) {
     return { ok: true, songs: raw.map(mapSong).filter(Boolean) };
   }
 
-  if (action === 'trending') {
-    return apiMusic('trendingRegional', params, opts);
-  }
+  if (action === 'trending') return apiMusic('trendingRegional', params, opts);
 
   if (action === 'search') {
     const q = String(params.q || '').trim();
@@ -400,8 +451,54 @@ export async function apiMusic(action, params = {}, opts = {}) {
         if (songs.length) return { ok: true, songs };
       }
     } catch {}
-    const fb = await apiMusic('search', { q: `${lang} ${mood} songs`, n: 20 }, { signal });
+    const fb = await apiMusic('search', { q: `${lang} ${mood} hits`, n: 20 }, { signal });
     return { ok: true, songs: (fb.songs || []).filter((s) => s.id !== pid) };
+  }
+
+  // Wide Candidate Generator: unions 5 distinct discovery sources for rich, song-specific mixes
+  if (action === 'buildCandidatePool') {
+    const seed = params.seed;
+    if (!seed?.id) return { ok: true, songs: [] };
+    const lang = seed.language || 'hindi';
+    const mood = seed.mood || 'chill';
+    const singers = seed.primaryArtists || [seed.artist];
+    const leadArtist = String(singers[0] || '').trim();
+    const coArtist = String(singers[1] || seed.musicDirector || '').trim();
+    const eraYear = parseInt(seed.year, 10);
+    const eraQuery = eraYear ? `${lang} ${eraYear} songs` : `${lang} ${mood} songs`;
+
+    const [recoRes, albumRes, pairRes, eraRes, collabArtists] = await Promise.all([
+      apiMusic('suggestions', { id: seed.id, lang, mood }, { signal }).catch(() => ({ songs: [] })),
+      seed.albumId
+        ? apiMusic('albumSongs', { albumId: seed.albumId }, { signal }).catch(() => ({ songs: [] }))
+        : Promise.resolve({ songs: [] }),
+      leadArtist
+        ? apiMusic('search', { q: coArtist ? `${leadArtist} ${coArtist}` : `${leadArtist} ${lang}`, n: 18 }, { signal }).catch(() => ({ songs: [] }))
+        : Promise.resolve({ songs: [] }),
+      apiMusic('search', { q: eraQuery, n: 16 }, { signal }).catch(() => ({ songs: [] })),
+      leadArtist ? fetchCollaborativeArtists(leadArtist) : Promise.resolve([]),
+    ]);
+
+    let collabSongs = [];
+    if (collabArtists.length) {
+      const collabSearches = await Promise.all(
+        collabArtists.slice(0, 2).map((ca) =>
+          apiMusic('search', { q: `${ca} ${lang}`, n: 8 }, { signal }).catch(() => ({ songs: [] }))
+        )
+      );
+      collabSongs = collabSearches.flatMap((r) => r.songs || []);
+    }
+
+    const tag = (list, src) => (list || []).map((s) => ({ ...s, _poolSource: src }));
+    const pool = [
+      ...tag(recoRes.songs, 'reco'),
+      ...tag(albumRes.songs, 'album'),
+      ...tag(pairRes.songs, 'artist_pair'),
+      ...tag(collabSongs, 'collab'),
+      ...tag(eraRes.songs, 'era'),
+    ].filter((s) => s?.id && s.id !== seed.id && s.streamUrl);
+
+    return { ok: true, songs: pool };
   }
 
   return { ok: false, error: 'Unknown action' };

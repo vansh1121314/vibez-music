@@ -4,6 +4,7 @@ import {
   IconShuffle, IconRepeat, IconVolume, IconQueue, IconChevronDown, IconLyrics,
 } from './Icons.jsx';
 import { SongRow, fmtTime } from './MusicCards.jsx';
+const pct = (val, max) => (max > 0 ? Math.min(100, Math.max(0, (val / max) * 100)).toFixed(2) : 0) + '%';
 
 export function PlaybackControls({
   playing,
@@ -62,13 +63,13 @@ export function PlaybackControls({
   );
 }
 
-export function MiniPlayer({ current, playing, isLiked, onOpen, onToggleLike, onTogglePlay, onNext }) {
+export function MiniPlayer({ current, playing, isLiked, currentTime = 0, duration = 0, onOpen, onToggleLike, onTogglePlay, onNext }) {
   if (!current) return null;
   return (
     <div
       role="button"
       tabIndex={0}
-      className="mini-player md:hidden"
+      className="mini-player md:hidden overflow-hidden"
       onClick={onOpen}
       onKeyDown={(e) => { if (e.key === 'Enter') onOpen(); }}
     >
@@ -101,6 +102,9 @@ export function MiniPlayer({ current, playing, isLiked, onOpen, onToggleLike, on
       >
         <IconNext className="w-4 h-4" />
       </button>
+      <div className="absolute left-0 right-0 bottom-0 h-[2.5px] bg-white/10 pointer-events-none">
+        <div className="h-full bg-[#1ed760] transition-[width] duration-150" style={{ width: pct(currentTime, duration) }} />
+      </div>
     </div>
   );
 }
@@ -174,6 +178,7 @@ export function DesktopPlayerBar({
             max={duration || 1}
             step={0.1}
             value={currentTime}
+            style={{ '--progress': pct(currentTime, duration) }}
             onChange={(e) => onSeek(parseFloat(e.target.value))}
             aria-label="Seek"
             className="vibez-range flex-1"
@@ -203,6 +208,7 @@ export function DesktopPlayerBar({
           max={1}
           step={0.01}
           value={muted ? 0 : volume}
+          style={{ '--progress': pct(muted ? 0 : volume, 1) }}
           onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
           aria-label="Volume"
           className="vibez-range w-20 lg:w-24"
@@ -328,6 +334,7 @@ export function NowPlayingModal({
                 max={duration || 1}
                 step={0.1}
                 value={currentTime}
+                style={{ '--progress': pct(currentTime, duration) }}
                 onChange={(e) => onSeek(parseFloat(e.target.value))}
                 aria-label="Seek track"
                 className="vibez-range w-full"
@@ -390,6 +397,7 @@ export function NowPlayingModal({
                   max={1}
                   step={0.01}
                   value={muted ? 0 : volume}
+                  style={{ '--progress': pct(muted ? 0 : volume, 1) }}
                   onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
                   aria-label="Volume"
                   className="vibez-range w-32"
@@ -497,6 +505,7 @@ export function NowPlayingModal({
                     song={s}
                     isCurrent={current.id === s.id}
                     isLiked={Boolean(likedMap?.[s.id])}
+                    queueBadge={current.id !== s.id ? (s._queueReason || '') : ''}
                     draggable
                     onDragStart={() => setDragIdx(idx)}
                     onDragOver={(e) => e.preventDefault()}
@@ -543,6 +552,7 @@ export function NowPlayingModal({
               max={duration || 1}
               step={0.1}
               value={currentTime}
+              style={{ '--progress': pct(currentTime, duration) }}
               onChange={(e) => onSeek(parseFloat(e.target.value))}
               aria-label="Seek track"
               className="vibez-range w-full"
@@ -564,3 +574,5 @@ export function NowPlayingModal({
     </div>
   );
 }
+
+

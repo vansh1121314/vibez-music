@@ -288,10 +288,36 @@ button:disabled {
 .vibez-range {
   -webkit-appearance: none;
   appearance: none;
-  height: 4px;
+  height: 5px;
   border-radius: var(--radius-full);
-  background: rgba(255, 255, 255, 0.18);
+  background: linear-gradient(
+    90deg,
+    var(--accent) 0%,
+    var(--accent) var(--progress, 0%),
+    rgba(255, 255, 255, 0.18) var(--progress, 0%),
+    rgba(255, 255, 255, 0.18) 100%
+  );
   accent-color: var(--accent);
+  cursor: pointer;
+}
+.vibez-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 8px rgba(30, 215, 96, 0.65);
+  cursor: pointer;
+}
+.vibez-range::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 8px rgba(30, 215, 96, 0.65);
   cursor: pointer;
 }
 
@@ -314,3 +340,4 @@ button:disabled {
   background-size: 200% 100%;
   animation: vibez-shimmer 1.4s infinite linear;
 }
+

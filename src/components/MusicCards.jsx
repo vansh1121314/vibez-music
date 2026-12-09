@@ -43,6 +43,7 @@ export const SongRow = React.memo(function SongRow({
   onDragStart,
   onDragOver,
   onDrop,
+  queueBadge = '',
 }) {
   return (
     <div
@@ -75,9 +76,16 @@ export const SongRow = React.memo(function SongRow({
         className="w-10 h-10 rounded-md object-cover shrink-0 bg-[#18201b]"
       />
       <div className="flex-1 min-w-0">
-        <p className={'song-title-unwrap text-[14px] font-medium truncate ' + (isCurrent ? 'text-[#1ed760]' : 'text-[#eef3f0]')}>
-          {song.title}
-        </p>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <p className={'song-title-unwrap text-[14px] font-medium truncate ' + (isCurrent ? 'text-[#1ed760]' : 'text-[#eef3f0]')}>
+            {song.title}
+          </p>
+          {queueBadge && (
+            <span className={'text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0 ' + (queueBadge === 'Explore' ? 'bg-amber-400/15 text-amber-300' : 'bg-white/[0.07] text-[#98a49d]')}>
+              {queueBadge}
+            </span>
+          )}
+        </div>
         <p className="text-[12px] text-[#98a49d] truncate">{song.artist}</p>
       </div>
       <button
@@ -272,3 +280,4 @@ export function ContextMenu({
     </div>
   );
 }
+

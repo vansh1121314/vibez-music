@@ -1,5 +1,5 @@
 ﻿import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
-import { apiMusic } from './api.js';
+import { apiMusic, inferMoodFromLyrics } from './api.js';
 import { rankSongs, enforceDiversity, dedupeOnePerAlbum } from './utils/rankSongs.js';
 import { searchMusic } from './utils/searchMusic.js';
 import { isAndroidNative, VibeZNative } from './utils/nativeAudio.js';
@@ -16,6 +16,11 @@ import {
   getTasteSummary,
   scoreForSession,
   getSlotCopy,
+  buildSessionMix,
+  recordTransition,
+  saveSongMood,
+  resolveSongMood,
+  recordShelfEvent,
 } from './brain.js';
 import { fetchLyrics } from './lyrics.js';
 import {
@@ -72,6 +77,7 @@ export default function App() {
   const [exitToast, setExitToast] = useState(false);
   const [showSplash, setShowSplash] = useState(true);
   const [slotCopy, setSlotCopy] = useState(() => getSlotCopy());
+  const [homeMood, setHomeMood] = useState('All');
   const lastBackRef = useRef(0);
 
   // Search State (Strictly isolated to Search Tab)
@@ -139,7 +145,7 @@ export default function App() {
   const micAudioRef = useRef({ ctx: null, raf: null });
   const searchInputRef = useRef(null);
   const searchAbortRef = useRef(null);
-  const prevTrackRef = useRef({ song: restored?.song || null, time: Number(restored?.time) || 0, dur: Number(restored?.song?.duration) || 0 });
+  const prevTrackRef = useRef({ song: restored?.song || null, time: Number(restored?.time) || 0, dur: Number(restored?.song?.duration) || 0, wasAutoplay: false });
   const pendingSeekRef = useRef(Number(restored?.time) || 0);
   const lastSaveRef = useRef(0);
 
@@ -275,29 +281,30 @@ export default function App() {
     return () => { clearTimeout(t); clearInterval(clk); };
   }, []);
 
-  // YT Music-style Session-Locked Queue Engine (matches language, mood lane, artist cluster & skip history)
+  const refillSeqRef = useRef(0);
+  // 5-Source Candidate Union + Learned Session Mix Builder
   const refillQueueInBackground = useCallback(async (seedSong, { replaceUpcoming = false } = {}) => {
-    if (!seedSong?.id || refillingRef.current) return;
+    if (!seedSong?.id) return;
+    const seq = ++refillSeqRef.current;
     refillingRef.current = true;
     try {
-      const lang = seedSong.language || 'hindi';
-      const mood = seedSong.mood || 'chill';
-      const mainArtist = (seedSong.primaryArtists?.[0] || seedSong.artist?.split(',')[0] || '').trim();
-      const [recoRes, artistRes] = await Promise.all([
-        apiMusic('suggestions', { id: seedSong.id, lang, mood }).catch(() => ({ songs: [] })),
-        mainArtist ? apiMusic('search', { q: `${mainArtist} ${lang}`, n: 14 }).catch(() => ({ songs: [] })) : Promise.resolve({ songs: [] }),
-      ]);
+      const res = await apiMusic('buildCandidatePool', { seed: seedSong });
+      if (seq !== refillSeqRef.current) return;
       const latestBrain = loadBrain();
       const existingIds = replaceUpcoming ? new Set([seedSong.id]) : new Set(queueRef.current.map((s) => s.id));
-      const rawPool = [...(recoRes?.songs || []), ...(artistRes?.songs || [])].filter((s) => s?.streamUrl && !existingIds.has(s.id));
+      const rawPool = (res?.songs || []).filter((s) => s?.streamUrl && !existingIds.has(s.id));
       const deduped = rankSongs(rawPool, '', (s) => scoreForSession(s, seedSong, latestBrain));
-      const fresh = enforceDiversity(deduped, 1).slice(0, 15);
-      if (fresh.length) {
+      const mixed = enforceDiversity(buildSessionMix(deduped, seedSong, latestBrain), 1).slice(0, 16);
+      if (mixed.length) {
         if (replaceUpcoming) {
-          setQueue([seedSong, ...fresh]);
+          const nextQ = [seedSong, ...mixed];
+          setQueue(nextQ);
+          if (nativeAndroid) {
+            VibeZNative.setQueue({ tracks: nextQ, startIndex: 0, startSec: Math.floor(currentTime || 0), autoPlay: true }).catch(() => {});
+          }
         } else {
-          setQueue((prev) => [...prev, ...fresh]);
-          if (nativeAndroid) VibeZNative.appendTracks({ tracks: fresh }).catch(() => {});
+          setQueue((prev) => [...prev, ...mixed]);
+          if (nativeAndroid) VibeZNative.appendTracks({ tracks: mixed }).catch(() => {});
         }
       }
     } catch {}
@@ -532,7 +539,17 @@ export default function App() {
     setLyrics({ synced: [], plain: '' });
     setLyricsLoading(true);
     fetchLyrics(current).then((res) => {
-      if (alive) { setLyrics(res); setLyricsLoading(false); }
+      if (!alive) return;
+      setLyrics(res);
+      setLyricsLoading(false);
+      const text = res.synced.length ? res.synced.map((l) => l.text).join(' ') : res.plain;
+      if (text) {
+        const refined = inferMoodFromLyrics(text, current.mood || 'chill');
+        if (refined && refined !== current.mood) {
+          saveSongMood(current.id, refined, current);
+          setCurrent((c) => (c?.id === current.id ? { ...c, mood: refined } : c));
+        }
+      }
     });
     return () => { alive = false; };
   }, [current?.id]);
@@ -564,24 +581,41 @@ export default function App() {
     }
 
     const isReplay = prevTrackRef.current.song?.id === song.id;
-    if (prevTrackRef.current.song && !isReplay) {
-      recordInteraction(prevTrackRef.current.song, prevTrackRef.current.time, prevTrackRef.current.dur);
+    const prevSong = prevTrackRef.current.song;
+    let skippedAutoplayEarly = false;
+    if (prevSong && !isReplay) {
+      const listened = prevTrackRef.current.time || 0;
+      const tot = prevTrackRef.current.dur || 0;
+      recordInteraction(prevSong, listened, tot, {
+        wasAutoplay: Boolean(prevTrackRef.current.wasAutoplay),
+        wasExplore: Boolean(prevSong._isExplore),
+        features: prevSong._features || null,
+      });
+      if (prevTrackRef.current.shelf && tot > 0 && listened / tot >= 0.65) {
+        recordShelfEvent(prevTrackRef.current.shelf, 'complete');
+      }
+      if (prevTrackRef.current.wasAutoplay && listened > 1.5 && listened < 25) {
+        skippedAutoplayEarly = true;
+      }
+      if (!opts.fromAutoplay) recordTransition(prevSong, song);
     }
+    if (opts.shelf) recordShelfEvent(opts.shelf, 'click');
 
-    let nextQueue = list?.length
-      ? enforceDiversity(rankSongs(list, '', tasteScorer))
-      : queueRef.current.length ? queueRef.current : [song];
+    // If user picked a song from Home/Search/Library (not inside active Up Next), build a fresh mix for THAT song
+    const keepExistingQueue = Boolean(opts.fromQueue || opts.fromAutoplay);
+    let nextQueue = keepExistingQueue && queueRef.current.length
+      ? queueRef.current
+      : [song];
 
-    if (opts.fromSearch) nextQueue = [song];
-    else if (!nextQueue.some((x) => x.id === song.id)) nextQueue = [song, ...nextQueue];
+    if (!nextQueue.some((x) => x.id === song.id)) nextQueue = [song, ...nextQueue];
 
     const startIdx = Math.max(0, nextQueue.findIndex((x) => x.id === song.id));
     setQueue(nextQueue);
     setCurrent(song);
     setCurrentTime(0);
     setDuration(song.duration || 0);
-    setBrain(recordPlay(song, { fromSearch: Boolean(opts.fromSearch), isReplay }));
-    prevTrackRef.current = { song, time: 0, dur: song.duration || 0 };
+    setBrain(recordPlay(song, { fromSearch: Boolean(opts.fromSearch), isReplay, fromAutoplay: Boolean(opts.fromAutoplay) }));
+    prevTrackRef.current = { song, time: 0, dur: song.duration || 0, wasAutoplay: Boolean(opts.fromAutoplay), shelf: opts.shelf || null };
     persistPlayback(song, 0, nextQueue);
 
     if (nativeAndroid) {
@@ -597,8 +631,10 @@ export default function App() {
         .catch(() => { setPlaying(false); setPlayError("Couldn't play this track."); });
     }
 
-    if (opts.fromSearch || nextQueue.length - startIdx <= 4) {
-      refillQueueInBackground(song);
+    if (!keepExistingQueue || skippedAutoplayEarly) {
+      refillQueueInBackground(song, { replaceUpcoming: true });
+    } else if (nextQueue.length - startIdx <= 4) {
+      refillQueueInBackground(song, { replaceUpcoming: false });
     }
   }, [nativeAndroid, playing, query, saveRecentSearch, tasteScorer, persistPlayback, enforceAudioVolume, refillQueueInBackground]);
 
@@ -630,7 +666,7 @@ export default function App() {
       return;
     }
     const idx = list.findIndex((s) => s.id === currentRef.current.id);
-    playSong(list[(idx + 1) % list.length], list, { forceRestart: true });
+    playSong(list[(idx + 1) % list.length], list, { forceRestart: true, fromAutoplay: true });
   }, [nativeAndroid, trendingRegional, shuffle, playSong]);
 
   const playPrev = useCallback(() => {
@@ -915,15 +951,47 @@ export default function App() {
               </div>
             )}
 
-            {/* 1. Quick Access & Recently Played (2-col compact tiles) */}
+            {/* Top Mood Chips (YT Music style — filters all Home shelves) */}
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+              {[
+                { id: 'All', label: 'All vibes' },
+                { id: 'Relax', label: 'Relax' },
+                { id: 'Focus', label: 'Focus' },
+                { id: 'Romantic', label: 'Romantic' },
+                { id: 'Energize', label: 'Energize' },
+                { id: 'Party', label: 'Party' },
+                { id: 'Sad', label: 'Sad / Late night' },
+              ].map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setHomeMood(chip.id)}
+                  className={
+                    'h-8 px-3.5 rounded-full text-[12px] font-semibold shrink-0 transition border ' +
+                    (homeMood === chip.id
+                      ? 'bg-[#1ed760] text-[#05140a] border-[#1ed760]'
+                      : 'bg-[#141916] text-[#eef3f0] border-white/[0.08] hover:bg-[#1b221e]')
+                  }
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+
+            {/* 1. Listen Again & Quick Picks */}
             {summary.recentSongs.length > 0 ? (
               <section>
                 <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-[18px] font-bold">{slotCopy.title}</h2>
-                  <span className="text-[12px] text-[#98a49d] truncate ml-2">{slotCopy.subtitle}</span>
+                  <div>
+                    <h2 className="text-[18px] font-bold">Listen again &bull; {slotCopy.title}</h2>
+                    <p className="text-[12px] text-[#98a49d]">{slotCopy.subtitle}</p>
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {summary.recentSongs.slice(0, 6).map((s) => (
+                  {(homeMood === 'All'
+                    ? summary.recentSongs
+                    : summary.recentSongs.filter((s) => (s.mood || 'chill') === homeMood.toLowerCase() || (homeMood === 'Relax' && s.mood === 'chill') || (homeMood === 'Energize' && s.mood === 'action'))
+                  ).slice(0, 6).map((s) => (
                     <div
                       key={s.id}
                       role="button"
@@ -961,130 +1029,116 @@ export default function App() {
               </section>
             )}
 
-            {/* 2. Personalised Recommendations */}
-            {madeForYou.length > 0 && (
-              <section>
-                <div className="mb-3">
-                  <h2 className="text-[18px] font-bold">Made for you</h2>
-                  <p className="text-[12px] text-[#98a49d]">{summary.reason}</p>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-                  {madeForYou.slice(0, 5).map((s) => (
-                    <MediaCard
-                      key={s.id}
-                      title={s.title}
-                      subtitle={s.artist}
-                      image={s.image}
-                      onClick={() => playSong(s, madeForYou)}
-                      onContextMenu={(e) => openContextMenu(e, s)}
-                    />
-                  ))}
-                </div>
-              </section>
-            )}
+            {(() => {
+              const matchesMood = (s) => {
+                if (homeMood === 'All') return true;
+                const m = resolveSongMood(s, brain);
+                if (homeMood === 'Relax' || homeMood === 'Focus') return m === 'chill';
+                if (homeMood === 'Energize') return m === 'action' || m === 'party';
+                return m === homeMood.toLowerCase();
+              };
+              const mfyList = madeForYou.filter(matchesMood);
+              const regList = trendingRegional.filter(matchesMood);
+              const newList = newReleases.filter(matchesMood);
+              const globList = trendingGlobal.filter(matchesMood);
 
-            {/* 3. Trending Worldwide */}
-            <section>
-              <div className="mb-3">
-                <h2 className="text-[18px] font-bold">Trending worldwide</h2>
-                <p className="text-[12px] text-[#98a49d]">Global chart tracks</p>
-              </div>
-              {homeStatus.global ? (
-                <CardGridSkeleton count={5} />
-              ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-                  {trendingGlobal.slice(0, 5).map((s) => (
-                    <MediaCard
-                      key={s.id}
-                      title={s.title}
-                      subtitle={s.artist}
-                      image={s.image}
-                      onClick={() => playSong(s, trendingGlobal)}
-                      onContextMenu={(e) => openContextMenu(e, s)}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
+              return (
+                <>
+                  {/* 2. Personalised Recommendations */}
+                  {mfyList.length > 0 && (
+                    <section>
+                      <div className="mb-3">
+                        <h2 className="text-[18px] font-bold">Made for you</h2>
+                        <p className="text-[12px] text-[#98a49d]">{summary.reason}</p>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                        {mfyList.slice(0, 5).map((s) => (
+                          <MediaCard
+                            key={s.id}
+                            title={s.title}
+                            subtitle={s.artist}
+                            image={s.image}
+                            onClick={() => playSong(s, mfyList, { shelf: 'made_for_you' })}
+                            onContextMenu={(e) => openContextMenu(e, s)}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  )}
 
-            {/* 4. Trending in Your Region */}
-            <section>
-              <div className="mb-3">
-                <h2 className="text-[18px] font-bold">Trending in India</h2>
-                <p className="text-[12px] text-[#98a49d]">Popular regional releases</p>
-              </div>
-              {homeStatus.regional ? (
-                <CardGridSkeleton count={5} />
-              ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-                  {trendingRegional.slice(0, 5).map((s) => (
-                    <MediaCard
-                      key={s.id}
-                      title={s.title}
-                      subtitle={s.artist}
-                      image={s.image}
-                      onClick={() => playSong(s, trendingRegional)}
-                      onContextMenu={(e) => openContextMenu(e, s)}
-                    />
-                  ))}
-                </div>
-              )}
-            </section>
+                  {/* 3. Trending in Your Region */}
+                  <section>
+                    <div className="mb-3">
+                      <h2 className="text-[18px] font-bold">Trending in India</h2>
+                      <p className="text-[12px] text-[#98a49d]">Top regional charts tuned to your taste</p>
+                    </div>
+                    {homeStatus.regional ? (
+                      <CardGridSkeleton count={5} />
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                        {(regList.length ? regList : trendingRegional).slice(0, 5).map((s) => (
+                          <MediaCard
+                            key={s.id}
+                            title={s.title}
+                            subtitle={s.artist}
+                            image={s.image}
+                            onClick={() => playSong(s, trendingRegional, { shelf: 'trending_regional' })}
+                            onContextMenu={(e) => openContextMenu(e, s)}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </section>
 
-            {/* 5. New Releases (Strictly real dates within last 90 days; hidden if none qualify) */}
-            {newReleases.length > 0 && (
-              <section>
-                <div className="mb-3">
-                  <h2 className="text-[18px] font-bold">New releases</h2>
-                  <p className="text-[12px] text-[#98a49d]">Last 90 days &bull; Newest first</p>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-                  {newReleases.slice(0, 5).map((s) => (
-                    <MediaCard
-                      key={s.id}
-                      title={s.title}
-                      subtitle={s.artist}
-                      meta={s.releaseDate}
-                      image={s.image}
-                      onClick={() => playSong(s, newReleases)}
-                      onContextMenu={(e) => openContextMenu(e, s)}
-                    />
-                  ))}
-                </div>
-              </section>
-            )}
+                  {/* 4. New Releases (Last 90 days) */}
+                  {newList.length > 0 && (
+                    <section>
+                      <div className="mb-3">
+                        <h2 className="text-[18px] font-bold">New releases</h2>
+                        <p className="text-[12px] text-[#98a49d]">Fresh drops from the last 90 days</p>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                        {newList.slice(0, 5).map((s) => (
+                          <MediaCard
+                            key={s.id}
+                            title={s.title}
+                            subtitle={s.artist}
+                            meta={s.releaseDate}
+                            image={s.image}
+                            onClick={() => playSong(s, newList, { shelf: 'new_releases' })}
+                            onContextMenu={(e) => openContextMenu(e, s)}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  )}
 
-            {/* 6. Popular Artists */}
-            {popularArtists.length > 0 && (
-              <section>
-                <h2 className="text-[18px] font-bold mb-3">Popular artists</h2>
-                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-                  {popularArtists.map((art) => (
-                    <ArtistCard key={art.id} artist={art} onClick={() => openArtistPage('home', art)} />
-                  ))}
-                </div>
-              </section>
-            )}
-
-            {/* 7. Mood & Genre Discovery */}
-            <section>
-              <h2 className="text-[18px] font-bold mb-3">Explore moods &amp; genres</h2>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {GENRES.slice(0, 8).map((g) => (
-                  <GenreTile
-                    key={g.name}
-                    genre={g}
-                    image={genreArt[g.name]}
-                    onClick={() =>
-                      openCollectionPage('home', g.name, 'Genre discovery', async () => {
-                        const res = await apiMusic('search', { q: g.query, n: 25 });
-                        return enforceDiversity(rankSongs(res?.songs || [], g.name, tasteScorer));
-                      })
-                    }
-                  />
-                ))}
-              </div>
-            </section>
+                  {/* 5. Global Hits & Mood Explorer */}
+                  <section>
+                    <div className="mb-3">
+                      <h2 className="text-[18px] font-bold">Global hits</h2>
+                      <p className="text-[12px] text-[#98a49d]">International chart toppers</p>
+                    </div>
+                    {homeStatus.global ? (
+                      <CardGridSkeleton count={5} />
+                    ) : (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                        {(globList.length ? globList : trendingGlobal).slice(0, 5).map((s) => (
+                          <MediaCard
+                            key={s.id}
+                            title={s.title}
+                            subtitle={s.artist}
+                            image={s.image}
+                            onClick={() => playSong(s, trendingGlobal, { shelf: 'trending_global' })}
+                            onContextMenu={(e) => openContextMenu(e, s)}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </>
+              );
+            })()}
 
             {/* 8. User Playlists & Collections */}
             {summary.playlists.length > 0 && (
@@ -1410,6 +1464,8 @@ export default function App() {
           current={current}
           playing={playing}
           isLiked={Boolean(current && brain.liked?.[current.id])}
+          currentTime={currentTime}
+          duration={duration}
           onOpen={() => { setPlayerTab('cover'); setPlayerOpen(true); }}
           onToggleLike={() => current && handleLike(current)}
           onTogglePlay={togglePlay}
@@ -1498,12 +1554,14 @@ export default function App() {
         onNotInterested={() => {
           setBrain(markNotInterested(menu.song));
           setMadeForYou((m) => m.filter((x) => x.id !== menu.song.id));
+          setQueue((q) => q.filter((x) => x.id !== menu.song.id));
           setMenu(null);
         }}
         onPlayLess={() => {
           const art = menu.song.primaryArtists?.[0] || menu.song.artist;
           setBrain(markPlayLessArtist(art));
           setMadeForYou((m) => m.filter((x) => !x.artist.toLowerCase().includes(art.toLowerCase())));
+          setQueue((q) => q.filter((x) => x.id === current?.id || !x.artist.toLowerCase().includes(art.toLowerCase())));
           setMenu(null);
         }}
       />
@@ -1523,6 +1581,23 @@ export default function App() {
             >
               Edit favourite languages &amp; artists
             </button>
+            <div className="p-3 rounded-xl bg-[#141916] border border-white/[0.06] space-y-1.5">
+              <p className="text-[11px] uppercase tracking-wider text-[#1ed760] font-semibold">On-Device Queue Algorithm</p>
+              <div className="grid grid-cols-3 gap-2 text-center pt-1">
+                <div className="p-2 rounded-lg bg-black/30">
+                  <p className="text-[15px] font-bold">{summary.upNextPlayed}</p>
+                  <p className="text-[10px] text-[#98a49d]">Up Next plays</p>
+                </div>
+                <div className="p-2 rounded-lg bg-black/30">
+                  <p className="text-[15px] font-bold">{summary.skipRate !== null ? `${summary.skipRate}%` : '—'}</p>
+                  <p className="text-[10px] text-[#98a49d]">30s skip rate</p>
+                </div>
+                <div className="p-2 rounded-lg bg-black/30">
+                  <p className="text-[15px] font-bold">{summary.exploreRate !== null ? `${summary.exploreRate}%` : '—'}</p>
+                  <p className="text-[10px] text-[#98a49d]">Explore kept</p>
+                </div>
+              </div>
+            </div>
             <div className="py-2 border-t border-white/[0.06]">
               <p className="text-[11px] uppercase tracking-wider text-[#98a49d] mb-1">About</p>
               <p className="text-[13px] text-[#eef3f0]">Enjoy and chill 💚 An app by Vansh Raval</p>
@@ -1621,7 +1696,7 @@ export default function App() {
           onVolumeChange={(v) => { setMuted(false); setVolume(v); }}
           onToggleMute={() => setMuted((m) => !m)}
           onSingMicTap={handleSingMicTap}
-          onPlayQueueTrack={(s) => playSong(s, queue)}
+          onPlayQueueTrack={(s) => playSong(s, queue, { fromQueue: true })}
           onMoveQueueTrack={moveQueueTrack}
           onRefreshQueueVibe={() => current && refillQueueInBackground(current, { replaceUpcoming: true })}
           onLikeTrack={handleLike}
@@ -1631,4 +1706,6 @@ export default function App() {
     </div>
   );
 }
+
+
 
