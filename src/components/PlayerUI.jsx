@@ -74,8 +74,9 @@ export function MiniPlayer({ current, playing, isLiked, currentTime = 0, duratio
       onClick={onOpen}
       onKeyDown={(e) => { if (e.key === 'Enter') onOpen(); }}
     >
-      <img src={current.image} alt="" className="w-12 h-12 rounded-[14px] object-cover shrink-0 bg-white/[0.06]" />
+      <img src={current.image} alt="" className="mini-art w-12 h-12 rounded-[14px] object-cover shrink-0 bg-white/[0.06]" />
       <div className="flex-1 min-w-0">
+        <p className="mini-kicker">NOW PLAYING</p>
         <p className="text-[16px] font-semibold leading-[1.3] text-[#f2f5f3] truncate">{current.title}</p>
         <p className="text-[13px] leading-[1.3] text-[#f2f5f3]/60 truncate">{current.artist}</p>
       </div>

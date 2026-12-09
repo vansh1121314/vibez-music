@@ -1457,31 +1457,63 @@ export default function App() {
       {/* TAB 3: LIBRARY (Liked Songs live ONLY here) */}
       <section className={`page ${activeTab === 'library' ? 'show' : ''}`}>
         {tabStacks.library.length > 0 ? renderSubPage('library') : (
-          <div className="px-5 md:px-7 py-5 space-y-8 max-w-6xl">
+          <div className="library-page px-5 md:px-7 py-5 space-y-8 max-w-6xl">
+            <section className="library-overview" aria-label="Your music collection">
+              <div className="library-intro">
+                <p className="library-eyebrow">Your collection</p>
+                <h1>Made for your listening.</h1>
+                <p>Saved music, playlists and the tracks you keep coming back to.</p>
+              </div>
+              <div className="library-stat-row" aria-label="Library totals">
+                <span><b>{summary.likedSongs.length}</b> liked</span>
+                <span><b>{summary.playlists.length}</b> playlists</span>
+                <span><b>{summary.recentSongs.length}</b> recent</span>
+              </div>
+            </section>
+
             <section>
-              <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em] mb-3">Liked Songs ({summary.likedSongs.length})</h2>
-              {summary.likedSongs.length === 0 ? (
-                <p className="text-[13px] text-[#98a49d]">Tap the heart on any song to save it here.</p>
-              ) : (
-                <div className="song-stack animated">
-                  {summary.likedSongs.map((s) => (
-                    <SongRow
-                      key={s.id}
-                      song={s}
-                      isCurrent={current?.id === s.id}
-                      isLiked={true}
-                      onPlay={() => playSong(s, summary.likedSongs)}
-                      onToggleLike={(e) => handleLike(s, e)}
-                      onContextMenu={(e) => openContextMenu(e, s)}
-                    />
-                  ))}
+              <div className="library-section-heading">
+                <div>
+                  <p className="library-eyebrow">Quick access</p>
+                  <h2>Start here</h2>
                 </div>
-              )}
+              </div>
+              <div className="library-shortcuts">
+                <button
+                  type="button"
+                  className="library-shortcut library-liked pressable"
+                  onClick={() => summary.likedSongs[0] && playSong(summary.likedSongs[0], summary.likedSongs)}
+                >
+                  <span className="library-shortcut-mark">♥</span>
+                  <span className="min-w-0 text-left">
+                    <strong>Liked Songs</strong>
+                    <small>{summary.likedSongs.length ? `${summary.likedSongs.length} saved tracks` : 'Your favourite tracks live here'}</small>
+                  </span>
+                  <IconPlay className="library-shortcut-play" />
+                </button>
+                <button
+                  type="button"
+                  className="library-shortcut library-recent pressable"
+                  onClick={() => summary.recentSongs[0] && playSong(summary.recentSongs[0], summary.recentSongs)}
+                >
+                  <span className="library-shortcut-mark">↺</span>
+                  <span className="min-w-0 text-left">
+                    <strong>Resume a vibe</strong>
+                    <small>{summary.recentSongs.length ? `${summary.recentSongs.length} tracks in history` : 'Play something and it appears here'}</small>
+                  </span>
+                  <IconPlay className="library-shortcut-play" />
+                </button>
+              </div>
             </section>
 
             {summary.playlists.length > 0 && (
               <section>
-                <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em] mb-3">Your playlists</h2>
+                <div className="library-section-heading">
+                  <div>
+                    <p className="library-eyebrow">Curated by you</p>
+                    <h2>Your playlists</h2>
+                  </div>
+                </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5 sm:gap-4">
                   {summary.playlists.map((pl) => (
                     <MediaCard
@@ -1496,22 +1528,56 @@ export default function App() {
               </section>
             )}
 
-            {summary.recentSongs.length > 0 && (
+            {summary.likedSongs.length > 0 && (
               <section>
-                <h2 className="text-[22px] font-bold leading-[1.3] tracking-[-0.02em] mb-3">Recently played</h2>
+                <div className="library-section-heading">
+                  <div>
+                    <p className="library-eyebrow">Saved for later</p>
+                    <h2>Liked songs</h2>
+                  </div>
+                  <button type="button" className="library-text-action" onClick={() => playSong(summary.likedSongs[0], summary.likedSongs)}>Play all</button>
+                </div>
                 <div className="song-stack animated">
-                  {summary.recentSongs.map((s) => (
+                  {summary.likedSongs.map((s) => (
                     <SongRow
                       key={s.id}
                       song={s}
                       isCurrent={current?.id === s.id}
-                      isLiked={Boolean(brain.liked?.[s.id])}
-                      onPlay={() => playSong(s, summary.recentSongs)}
+                      isLiked={true}
+                      onPlay={() => playSong(s, summary.likedSongs)}
                       onToggleLike={(e) => handleLike(s, e)}
                       onContextMenu={(e) => openContextMenu(e, s)}
                     />
                   ))}
                 </div>
+              </section>
+            )}
+
+            {summary.recentSongs.length > 0 && (
+              <section>
+                <div className="library-section-heading">
+                  <div>
+                    <p className="library-eyebrow">Keep exploring</p>
+                    <h2>Recently played</h2>
+                  </div>
+                </div>
+                <div className="library-recent-strip no-scrollbar">
+                  {summary.recentSongs.map((s) => (
+                    <button key={s.id} type="button" className="library-recent-card pressable" onClick={() => playSong(s, summary.recentSongs)}>
+                      <img src={s.image} alt="" />
+                      <span>{s.title}</span>
+                      <small>{s.artist}</small>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {summary.likedSongs.length === 0 && summary.playlists.length === 0 && summary.recentSongs.length === 0 && (
+              <section className="library-empty">
+                <span>♪</span>
+                <h2>Your library will grow with you.</h2>
+                <p>Save a song, make a playlist, or play something you love.</p>
               </section>
             )}
           </div>
@@ -1566,8 +1632,8 @@ export default function App() {
             { id: 'search', label: 'Search', Icon: IconSearch },
             { id: 'library', label: 'Library', Icon: IconLibrary },
           ].map(({ id, label, Icon }) => (
-            <button key={id} type="button" onClick={() => setActiveTab(id)} className={activeTab === id ? 'active' : ''}>
-              <Icon className="w-5 h-5" />
+            <button key={id} type="button" onClick={() => setActiveTab(id)} className={activeTab === id ? 'active' : ''} aria-current={activeTab === id ? 'page' : undefined}>
+              <span className="tab-icon"><Icon className="w-5 h-5" /></span>
               <span>{label}</span>
             </button>
           ))}
