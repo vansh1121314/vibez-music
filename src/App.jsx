@@ -78,6 +78,10 @@ export default function App() {
   const [showSplash, setShowSplash] = useState(true);
   const [slotCopy, setSlotCopy] = useState(() => getSlotCopy());
   const [homeMood, setHomeMood] = useState('All');
+  const [appUpdate, setAppUpdate] = useState(null);
+  const [updatingApk, setUpdatingApk] = useState(false);
+  const [updatePct, setUpdatePct] = useState(0);
+  const [updateMsg, setUpdateMsg] = useState('');
   const lastBackRef = useRef(0);
 
   // Search State (Strictly isolated to Search Tab)
@@ -280,6 +284,57 @@ export default function App() {
     const clk = setInterval(() => setSlotCopy(getSlotCopy()), 60000);
     return () => { clearTimeout(t); clearInterval(clk); };
   }, []);
+
+  // Check for new public GitHub Release automatically whenever Android app opens
+  useEffect(() => {
+    if (!nativeAndroid) return;
+    let progSub;
+    (async () => {
+      try {
+        progSub = await VibeZNative.addListener('updateProgress', (ev) => {
+          if (typeof ev?.percent === 'number') setUpdatePct(ev.percent);
+        });
+        const cur = await VibeZNative.getAppVersion();
+        const curCode = Number(cur?.versionCode) || 1;
+        const res = await fetch('https://api.github.com/repos/vansh1121314/vibez-music/releases/latest', {
+          headers: { Accept: 'application/vnd.github+json' },
+        });
+        if (!res.ok) return;
+        const rel = await res.json();
+        const tag = String(rel?.tag_name || '');
+        const match = tag.match(/build\.(\d+)/i);
+        const latestCode = match ? parseInt(match[1], 10) : 0;
+        const apkAsset = (rel?.assets || []).find((a) => String(a?.name || '').endsWith('.apk'));
+        if (apkAsset?.browser_download_url && latestCode > curCode) {
+          setAppUpdate({
+            versionName: rel.name || tag,
+            versionCode: latestCode,
+            notes: rel.body || 'New improvements and bug fixes are ready.',
+            url: apkAsset.browser_download_url,
+          });
+        }
+      } catch {}
+    })();
+    return () => { progSub?.remove(); };
+  }, [nativeAndroid]);
+
+  const handleInstallUpdate = async () => {
+    if (!appUpdate?.url || updatingApk) return;
+    setUpdatingApk(true);
+    setUpdatePct(0);
+    setUpdateMsg('');
+    try {
+      await VibeZNative.downloadAndInstallUpdate({ url: appUpdate.url });
+      setUpdatingApk(false);
+    } catch (err) {
+      setUpdatingApk(false);
+      if (String(err?.message || err).includes('ALLOW_UNKNOWN_SOURCES')) {
+        setUpdateMsg('Enable "Allow from this source" in Android Settings, then tap Update Now again.');
+      } else {
+        setUpdateMsg('Update download failed. Check your internet and tap Update Now again.');
+      }
+    }
+  };
 
   const refillSeqRef = useRef(0);
   // 5-Source Candidate Union + Learned Session Mix Builder
@@ -1566,6 +1621,59 @@ export default function App() {
         }}
       />
 
+      {/* Automatic In-App Update Popup when opening VibeZ on Android */}
+      {appUpdate && (
+        <div className="fixed inset-0 z-[95] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#111513] border border-[#1ed760]/35 rounded-2xl p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-3">
+              <img src="/logo.svg" alt="VibeZ" className="w-11 h-11 rounded-xl shrink-0" />
+              <div>
+                <p className="text-[11px] uppercase tracking-wider text-[#1ed760] font-semibold">Update available</p>
+                <h2 className="text-[17px] font-bold text-[#eef3f0]">{appUpdate.versionName}</h2>
+              </div>
+            </div>
+            <p className="text-[13px] text-[#98a49d] whitespace-pre-line leading-relaxed">
+              {appUpdate.notes}
+            </p>
+            {updatingApk && (
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-[11px] text-[#98a49d]">
+                  <span>Downloading latest VibeZ...</span>
+                  <span>{updatePct}%</span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                  <div className="h-full bg-[#1ed760] transition-all duration-150" style={{ width: `${Math.max(4, updatePct)}%` }} />
+                </div>
+              </div>
+            )}
+            {updateMsg && (
+              <p className="text-[12px] text-amber-300 bg-amber-950/50 border border-amber-500/30 rounded-lg p-2.5">
+                {updateMsg}
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-1">
+              {!updatingApk && (
+                <button
+                  type="button"
+                  onClick={() => setAppUpdate(null)}
+                  className="px-3.5 py-2 text-[13px] text-[#98a49d] hover:text-white"
+                >
+                  Later
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={updatingApk}
+                onClick={handleInstallUpdate}
+                className="px-5 py-2.5 rounded-xl bg-[#1ed760] text-[#05140a] text-[13px] font-bold hover:bg-[#2ce06b]"
+              >
+                {updatingApk ? `Downloading ${updatePct}%` : 'Update Now'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Settings Modal */}
       {settingsOpen && (
         <div onClick={() => setSettingsOpen(false)} className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
@@ -1706,6 +1814,7 @@ export default function App() {
     </div>
   );
 }
+
 
 
 

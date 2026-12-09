@@ -1,9 +1,12 @@
-name: Build VibeZ (Android + Windows)
+﻿name: Build VibeZ (Android + Windows)
 
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-android:
@@ -28,18 +31,39 @@ jobs:
           npm run build
           npx cap sync android
 
-      - name: Build Android Debug APK
+      - name: Bump Android versionCode & versionName
+        run: |
+          VER_CODE=$((100 + GITHUB_RUN_NUMBER))
+          VER_NAME="1.${GITHUB_RUN_NUMBER}"
+          sed -i "s/versionCode [0-9]\+/versionCode ${VER_CODE}/" android/app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${VER_NAME}\"/" android/app/build.gradle
+          echo "VER_CODE=${VER_CODE}" >> $GITHUB_ENV
+          echo "VER_NAME=${VER_NAME}" >> $GITHUB_ENV
+
+      - name: Build Android APK
         run: |
           cd android
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
           ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../Vibez-Music-v${{ env.VER_NAME }}.apk
 
-      - name: Upload Android APK
+      - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: VibeZ-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: Vibez-Music-v${{ env.VER_NAME }}.apk
+
+      - name: Publish Public GitHub Release (for In-App Auto-Updater)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VER_NAME }}-build.${{ env.VER_CODE }}
+          name: VibeZ v${{ env.VER_NAME }}
+          body: |
+            Automatic VibeZ Android update (Build #${{ env.VER_CODE }}).
+            Open VibeZ on your phone to install in one tap.
+          files: Vibez-Music-v${{ env.VER_NAME }}.apk
+          make_latest: true
 
   build-windows:
     runs-on: windows-latest

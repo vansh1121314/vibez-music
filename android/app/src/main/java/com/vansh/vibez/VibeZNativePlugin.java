@@ -1,15 +1,19 @@
-package com.vansh.vibez;
+﻿package com.vansh.vibez;
 
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -22,6 +26,13 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
 import org.json.JSONArray;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.Executors;
 
 @CapacitorPlugin(
         name = "VibeZNative",
@@ -49,7 +60,6 @@ public class VibeZNativePlugin extends Plugin {
                 ctx.startService(i);
             }
         }
-        // Request notification permission on Android 13+ when playback begins (never on cold app startup)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && getActivity() != null) {
             if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 ActivityCompat.requestPermissions(getActivity(), new String[]{ Manifest.permission.POST_NOTIFICATIONS }, 9012);
@@ -67,15 +77,108 @@ public class VibeZNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getAppVersion(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            PackageInfo pInfo = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? pInfo.getLongVersionCode()
+                    : pInfo.versionCode;
+            JSObject ret = new JSObject();
+            ret.put("versionCode", code);
+            ret.put("versionName", pInfo.versionName != null ? pInfo.versionName : "1.0");
+            call.resolve(ret);
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("versionCode", 1);
+            ret.put("versionName", "1.0");
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void downloadAndInstallUpdate(PluginCall call) {
+        String apkUrl = call.getString("url", "");
+        if (apkUrl == null || apkUrl.isEmpty()) {
+            call.reject("Missing APK URL");
+            return;
+        }
+        Context ctx = getContext();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ctx.getPackageManager().canRequestPackageInstalls()) {
+            Intent permIntent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.getPackageName()));
+            permIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(permIntent);
+            call.reject("ALLOW_UNKNOWN_SOURCES");
+            return;
+        }
+
+        Executors.newSingleThreadExecutor().execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                String currentUrl = apkUrl;
+                for (int redirects = 0; redirects < 6; redirects++) {
+                    conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                    conn.setInstanceFollowRedirects(false);
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(30000);
+                    conn.setRequestProperty("User-Agent", "VibeZ-Android-Updater");
+                    int status = conn.getResponseCode();
+                    if (status == HttpURLConnection.HTTP_MOVED_TEMP || status == HttpURLConnection.HTTP_MOVED_PERM || status == 307 || status == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (loc == null) break;
+                        currentUrl = loc;
+                    } else {
+                        break;
+                    }
+                }
+
+                long totalBytes = conn != null ? conn.getContentLengthLong() : -1;
+                File outFile = new File(ctx.getCacheDir(), "vibez-update.apk");
+                if (outFile.exists()) outFile.delete();
+
+                try (InputStream in = conn.getInputStream(); FileOutputStream out = new FileOutputStream(outFile)) {
+                    byte[] buf = new byte[16384];
+                    long downloaded = 0;
+                    int read;
+                    int lastPct = -1;
+                    while ((read = in.read(buf)) != -1) {
+                        out.write(buf, 0, read);
+                        downloaded += read;
+                        if (totalBytes > 0) {
+                            int pct = (int) ((downloaded * 100L) / totalBytes);
+                            if (pct != lastPct) {
+                                lastPct = pct;
+                                JSObject prog = new JSObject();
+                                prog.put("percent", pct);
+                                notifyListeners("updateProgress", prog);
+                            }
+                        }
+                    }
+                }
+
+                Uri contentUri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", outFile);
+                Intent install = new Intent(Intent.ACTION_VIEW);
+                install.setDataAndType(contentUri, "application/vnd.android.package-archive");
+                install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(install);
+
+                mainHandler.post(call::resolve);
+            } catch (Exception e) {
+                mainHandler.post(() -> call.reject(e.getMessage() != null ? e.getMessage() : "Download failed"));
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    @PluginMethod
     public void setQueue(PluginCall call) {
         JSArray arr = call.getArray("tracks");
         int startIndex = call.getInt("startIndex", 0);
         int startSec = call.getInt("startSec", 0);
         boolean autoPlay = call.getBoolean("autoPlay", true);
-        if (arr == null) {
-            call.resolve();
-            return;
-        }
+        if (arr == null) { call.resolve(); return; }
         final JSONArray jsonArr = arr;
         ensureServiceStarted(() -> {
             if (VibeZAudioService.instance != null) {
