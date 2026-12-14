@@ -1,4 +1,12 @@
-﻿const VERSION = /\b(lo-?fi|slowed|reverb|remix|mashup|cover|karaoke|instrumental|8d|sped up|reprise|unplugged|ringtone|status)\b/i;
+import {
+  isCompilationAlbum,
+  isUnofficialTrack,
+  songIdentityKey,
+  registerVerifiedSong,
+  resolveSongArtwork,
+} from './artwork.js';
+
+const VERSION = /\b(lo-?fi|slowed|reverb|remix|mashup|cover|karaoke|instrumental|8d|sped up|reprise|unplugged|ringtone|status)\b/i;
 
 export const cleanText = (s = '') =>
   String(s)
@@ -21,8 +29,9 @@ const getArtists = (s) => {
 const sameSong = (a, b) => {
   if (!a || !b) return false;
   if (a.id && b.id && a.id === b.id) return true;
+  if (songIdentityKey(a) === songIdentityKey(b)) return true;
   const durDiff = Math.abs((Number(a.duration) || 0) - (Number(b.duration) || 0));
-  if (cleanText(a.title) !== cleanText(b.title) || durDiff > 4) return false;
+  if (cleanText(a.title) !== cleanText(b.title) || durDiff > 6) return false;
   const artA = getArtists(a);
   const artB = getArtists(b);
   return artA.some((x) => artB.includes(x));
@@ -35,16 +44,19 @@ function originalityAndPopularity(s) {
   const titleClean = cleanText(title);
   let score = 0;
 
-  if (movie && album.startsWith(cleanText(movie))) score += 45;
-  if (album && album === titleClean) score += 25;
-  if (s.hasVerifiedLabel) score += 12;
-  if (/\b(hits|best of|collection|top \d+|love songs|mashup|nonstop|jukebox)\b/.test(album)) score -= 28;
-  if (VERSION.test(title)) score -= 18;
+  if (movie && album.startsWith(cleanText(movie))) score += 50;
+  if (album && album === titleClean) score += 28;
+  if (s.hasVerifiedLabel) score += 14;
 
-  // Real source playCount signal (never invented)
+  // Strongly penalize compilation albums and unofficial copies so official covers win
+  if (isCompilationAlbum(s.album)) score -= 90;
+  else if (album) score += 22;
+
+  if (VERSION.test(title) || isUnofficialTrack(s)) score -= 45;
+
   const plays = Number(s.playCount) || 0;
   if (plays > 0) {
-    score += Math.log10(plays + 1) * 10;
+    score += Math.log10(plays + 1) * 8;
   }
   return score;
 }
@@ -58,7 +70,6 @@ function stableTieBreak(a, b) {
 }
 
 export function rankSongs(songs = [], query = '', taste = () => 0) {
-  // 1. Deduplicate first so identical tracks never distort ranking
   const groups = [];
   for (const song of songs) {
     if (!song?.title || !song?.streamUrl) continue;
@@ -66,14 +77,15 @@ export function rankSongs(songs = [], query = '', taste = () => 0) {
     g ? g.push(song) : groups.push([song]);
   }
 
-  const deduped = groups.map((g) =>
-    [...g].sort((a, b) => {
+  const deduped = groups.map((g) => {
+    const winner = [...g].sort((a, b) => {
       const diff = originalityAndPopularity(b) - originalityAndPopularity(a);
       return diff !== 0 ? diff : stableTieBreak(a, b);
-    })[0]
-  );
+    })[0];
+    registerVerifiedSong(winner);
+    return { ...winner, image: resolveSongArtwork(winner, true) };
+  });
 
-  // 2. Score with balanced authenticity + popularity + query relevance + taste
   const q = cleanText(query);
   const scored = deduped.map((s) => {
     let n = originalityAndPopularity(s) + (taste(s) || 0);
@@ -91,7 +103,6 @@ export function rankSongs(songs = [], query = '', taste = () => 0) {
 
       if (artistClean.includes(q)) n += 24;
 
-      // Penalise unofficial versions unless user specifically asked for remix/lofi/etc.
       if (VERSION.test(s.title) && !VERSION.test(query)) n -= 42;
     }
 

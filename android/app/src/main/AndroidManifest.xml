@@ -37,6 +37,7 @@
             android:name=".VibeZAudioService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+            <service android:name=".VibeZMediaService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
     </application>
 
     <!-- Permissions -->

@@ -1,133 +1,180 @@
-﻿import { apiMusic } from '../api.js';
+import { apiMusic } from '../api.js';
 import { rankSongs, cleanText } from './rankSongs.js';
+import {
+  isCompilationAlbum,
+  isUnofficialTrack,
+  songIdentityKey,
+  sanitizeFeedArtwork,
+} from './artwork.js';
 
-const JUNK_ARTISTS = [
-  'calming cadence',
-  'ambient aura',
-  'dreamy dynamics',
-  'lofi fruits',
-  'soothing sounds',
-  'relaxing beats',
-  'chillhop vibes',
-  'karaoke track',
-];
-
-const UNOFFICIAL = /\b(mashup|lo-?fi|slowed|reverb|remix|cover|karaoke|8d|sped up|ringtone|status)\b/i;
+const TRAILING_INTENT_RE =
+  /\s+\b(all songs|top songs|best songs|new songs|hit songs|latest songs|full album|songs|tracks|music|hits|album|albums|playlist)\b$/i;
+const LEADING_INTENT_RE = /^\b(songs by|music by|tracks by|album)\s+/i;
 
 const words = (s = '') =>
-  String(s)
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
-    .split(/\s+/)
-    .filter(Boolean);
+  String(s).toLowerCase().replace(/[^\p{L}\p{N}\s]+/gu, ' ').split(/\s+/).filter(Boolean);
 
-const peopleNames = (s) => [
-  ...(s.primaryArtists || []),
-  ...(s.allArtists || []),
-  ...String(s.artist || '').split(','),
-].map((x) => x.trim().toLowerCase()).filter(Boolean);
+const peopleNames = (s) =>
+  [
+    ...(s.primaryArtists || []),
+    ...(s.allArtists || []),
+    s.musicDirector || '',
+    ...String(s.artist || '').split(','),
+  ].map((x) => cleanText(x)).filter(Boolean);
 
-const isJunk = (s) => peopleNames(s).some((name) => JUNK_ARTISTS.includes(name));
+export function parseSearchIntent(rawQuery = '') {
+  const raw = String(rawQuery || '').trim();
+  const wantsAlbum = /\b(album|albums|ost|soundtrack)\b$/i.test(raw) || /^album\s+/i.test(raw);
+  const wantsArtistSongs =
+    /\s+\b(all songs|top songs|best songs|new songs|hit songs|latest songs|songs|tracks|hits|music)\b$/i.test(raw) ||
+    /^(songs|music|tracks)\s+by\s+/i.test(raw);
+  const wantsRemix = /\b(remix|lofi|lo-fi|slowed|reverb|mashup|cover|unplugged|live)\b/i.test(raw);
 
-const isArtistQuery = (query, name) => {
-  const q = words(query);
-  const n = words(name);
-  return (
-    q.length > 0 &&
-    n.length > 0 &&
-    q.join('').length >= n.join('').length * 0.6 &&
-    q.every((w) => n.some((x) => x.startsWith(w)))
-  );
+  const stripped = raw
+    .replace(LEADING_INTENT_RE, '')
+    .replace(TRAILING_INTENT_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const subject = stripped.length >= 2 ? stripped : raw;
+  let intent = 'general';
+  if (wantsAlbum) intent = 'album';
+  else if (wantsArtistSongs) intent = 'artist';
+
+  return { raw, subject, intent, wantsRemix };
+}
+
+const matchesArtistName = (subject, artistName) => {
+  const q = words(subject);
+  const n = words(artistName);
+  if (!q.length || !n.length) return false;
+  const qJoin = q.join('');
+  const nJoin = n.join('');
+  if (qJoin === nJoin) return true;
+  return qJoin.length >= nJoin.length * 0.58 && q.every((w) => n.some((x) => x.startsWith(w)));
 };
 
-export async function searchMusic(query, taste = () => 0, { signal } = {}) {
-  const q = String(query || '').trim();
-  if (!q) {
+const songCreditedTo = (song, artistNameClean, artistId = '') => {
+  if (artistId && (song.artistIds || []).includes(String(artistId))) return true;
+  const names = peopleNames(song);
+  return names.some((n) => n === artistNameClean || n.includes(artistNameClean));
+};
+
+export async function searchMusic(rawQuery, taste = () => 0, { signal } = {}) {
+  const { raw, subject, intent, wantsRemix } = parseSearchIntent(rawQuery);
+  if (!raw) {
     return {
-      artist: null,
-      artists: [],
-      originalSongs: [],
-      artistSongs: [],
-      mixedSongs: [],
-      albums: [],
-      officialPlaylists: [],
-      fanPlaylists: [],
-      hasOriginal: true,
+      intent: 'general', subject: '', artist: null, artists: [],
+      primaryHeading: '', primarySongs: [], relatedHeading: '', relatedSongs: [], albums: [],
     };
   }
 
-  const qClean = cleanText(q);
-
-  const [artistRes, albumRes, songRes, playlistRes] = await Promise.all([
-    apiMusic('searchArtists', { q, n: 6 }, { signal }).catch(() => ({ artists: [] })),
-    apiMusic('searchAlbums', { q, n: 8 }, { signal }).catch(() => ({ albums: [] })),
-    apiMusic('search', { q, n: 40 }, { signal }).catch(() => ({ songs: [] })),
-    apiMusic('searchPlaylists', { q, n: 10 }, { signal }).catch(() => ({ playlists: [] })),
+  const subjectClean = cleanText(subject);
+  const [artistRes, albumRes, subjectSongsRes, rawSongsRes] = await Promise.all([
+    apiMusic('searchArtists', { q: subject, n: 6 }, { signal }).catch(() => ({ artists: [] })),
+    apiMusic('searchAlbums', { q: subject, n: 8 }, { signal }).catch(() => ({ albums: [] })),
+    apiMusic('search', { q: subject, n: 40 }, { signal }).catch(() => ({ songs: [] })),
+    subject.toLowerCase() !== raw.toLowerCase()
+      ? apiMusic('search', { q: raw, n: 24 }, { signal }).catch(() => ({ songs: [] }))
+      : Promise.resolve({ songs: [] }),
   ]);
 
-  const rawSongs = (songRes?.songs || []).filter((s) => !isJunk(s));
-  const albums = (albumRes?.albums || []).filter((a) => !UNOFFICIAL.test(a.title));
-  const allPlaylists = playlistRes?.playlists || [];
-  const officialPlaylists = allPlaylists.filter((p) => p.isOfficial);
-  const fanPlaylists = allPlaylists.filter((p) => !p.isOfficial);
+  const combinedRaw = sanitizeFeedArtwork([
+    ...(subjectSongsRes?.songs || []),
+    ...(rawSongsRes?.songs || []),
+  ]).filter((s) => wantsRemix || !isUnofficialTrack(s));
 
-  // 1. Official original movie/album/title songs
-  const originalSongs = rankSongs(
-    rawSongs.filter((s) => {
-      if (UNOFFICIAL.test(s.title) && !UNOFFICIAL.test(q)) return false;
-      const alb = cleanText(s.album);
-      const ttl = cleanText(s.title);
-      return ttl === qClean || ttl.includes(qClean) || (alb && (alb === qClean || alb.includes(qClean)));
-    }),
-    q,
-    taste
-  );
+  const artistsList = (artistRes?.artists || []).map((a) => ({ ...a, _kind: 'artist' }));
+  let matchedArtist = artistsList.find((a) => matchesArtistName(subject, a.name)) || null;
 
-  // 2. Verified artist lookup + top songs by artist ID
-  const artistsList = artistRes?.artists || [];
-  let matchedArtist = artistsList.find((a) => isArtistQuery(q, a.name)) || null;
-  let artistSongs = [];
+  let artistCatalog = [];
   if (matchedArtist) {
     try {
-      const res = await apiMusic('artistSongs', { artistId: matchedArtist.id }, { signal });
-      const artistNameLow = matchedArtist.name.toLowerCase();
-      const filtered = (res?.songs || []).filter((s) => {
-        if (isJunk(s)) return false;
-        if (UNOFFICIAL.test(`${s.title} ${s.album || ''}`)) return false;
-        return (s.artistIds || []).includes(String(matchedArtist.id)) || peopleNames(s).includes(artistNameLow);
+      const aRes = await apiMusic('artistSongs', { artistId: matchedArtist.id }, { signal });
+      const aClean = cleanText(matchedArtist.name);
+      const valid = (aRes?.songs || []).filter((s) => {
+        if (!wantsRemix && isUnofficialTrack(s)) return false;
+        return songCreditedTo(s, aClean, matchedArtist.id);
       });
-      if (filtered.length) {
-        matchedArtist = { ...matchedArtist, image: res.artistImage || matchedArtist.image };
-        artistSongs = rankSongs(filtered, '', taste);
+      if (valid.length) {
+        matchedArtist = { ...matchedArtist, image: aRes.artistImage || matchedArtist.image };
+        artistCatalog = rankSongs(valid, '', taste);
       }
     } catch {}
   }
 
-  const hasOriginal = originalSongs.length > 0 || artistSongs.length > 0;
-  const mixedSongs = hasOriginal ? [] : rankSongs(rawSongs, q, taste);
+  const artistNameTarget = matchedArtist ? cleanText(matchedArtist.name) : subjectClean;
+  const creditedSongs = combinedRaw.filter((s) => songCreditedTo(s, artistNameTarget, matchedArtist?.id || ''));
 
-  // Merge albums from filtered songs if album endpoint returned few matches
-  const mergedAlbums = [...albums];
-  if (mergedAlbums.length < 4) {
-    const seen = new Set(mergedAlbums.map((a) => cleanText(a.title)));
-    [...originalSongs, ...artistSongs, ...mixedSongs].forEach((s) => {
+  const titleMatches = combinedRaw.filter((s) => {
+    const ttl = cleanText(s.title);
+    const alb = cleanText(s.album);
+    return (
+      ttl === subjectClean ||
+      ttl.startsWith(subjectClean) ||
+      ttl.includes(subjectClean) ||
+      (alb && !isCompilationAlbum(s.album) && (alb === subjectClean || alb.includes(subjectClean)))
+    );
+  });
+
+  const isArtistIntent =
+    intent === 'artist' ||
+    (matchedArtist && (artistCatalog.length > 0 || creditedSongs.length >= 2) && titleMatches.length === 0) ||
+    (!matchedArtist && creditedSongs.length >= 2 && titleMatches.length === 0);
+
+  let primaryHeading = 'Top results';
+  let primarySongs = [];
+  let relatedHeading = 'More music you might like';
+  let relatedSongs = [];
+
+  if (isArtistIntent) {
+    const labelName = matchedArtist?.name || subject;
+    primaryHeading = `Songs by ${labelName}`;
+    primarySongs = rankSongs([...artistCatalog, ...creditedSongs], subject, taste);
+    const pIds = new Set(primarySongs.map((s) => s.id));
+    const pCanons = new Set(primarySongs.map((s) => songIdentityKey(s)));
+    relatedSongs = rankSongs(
+      combinedRaw.filter((s) => !pIds.has(s.id) && !pCanons.has(songIdentityKey(s))),
+      subject,
+      taste
+    );
+  } else if (titleMatches.length > 0) {
+    primaryHeading = intent === 'album' ? 'Tracks from matching albums' : 'Top matches';
+    primarySongs = rankSongs(titleMatches, subject, taste);
+    const pIds = new Set(primarySongs.map((s) => s.id));
+    const pCanons = new Set(primarySongs.map((s) => songIdentityKey(s)));
+    relatedSongs = rankSongs(
+      [...artistCatalog, ...combinedRaw].filter((s) => !pIds.has(s.id) && !pCanons.has(songIdentityKey(s))),
+      subject,
+      taste
+    );
+  } else {
+    primaryHeading = matchedArtist ? `Songs by ${matchedArtist.name}` : 'Similar matches';
+    primarySongs = rankSongs([...artistCatalog, ...combinedRaw], subject, taste);
+  }
+
+  const albums = [...(albumRes?.albums || [])].filter((a) => !isCompilationAlbum(a.title));
+  if (albums.length < 4) {
+    const seen = new Set(albums.map((a) => cleanText(a.title)));
+    [...primarySongs, ...relatedSongs].forEach((s) => {
+      if (!s.albumId || isCompilationAlbum(s.album)) return;
       const k = cleanText(s.album);
       if (k && !seen.has(k)) {
         seen.add(k);
-        mergedAlbums.push({ id: s.albumId, title: s.album, artist: s.artist, year: s.year, image: s.image });
+        albums.push({ id: s.albumId, title: s.album, artist: s.artist, year: s.year, image: s.image });
       }
     });
   }
 
   return {
+    intent: isArtistIntent ? 'artist' : intent,
+    subject,
     artist: matchedArtist,
     artists: artistsList.slice(0, 6),
-    originalSongs,
-    artistSongs,
-    mixedSongs,
-    albums: mergedAlbums.slice(0, 8),
-    officialPlaylists: officialPlaylists.slice(0, 6),
-    fanPlaylists: fanPlaylists.slice(0, 8),
-    hasOriginal,
+    primaryHeading,
+    primarySongs: primarySongs.slice(0, 18),
+    relatedHeading: relatedSongs.length ? relatedHeading : '',
+    relatedSongs: relatedSongs.slice(0, 10),
+    albums: albums.slice(0, 8),
   };
 }

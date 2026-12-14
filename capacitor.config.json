@@ -5,10 +5,15 @@
   "plugins": {
     "CapacitorHttp": {
       "enabled": true
+    },
+    "StatusBar": {
+      "overlaysWebView": false,
+      "style": "DARK",
+      "backgroundColor": "#090c0b"
     }
   },
   "android": {
-    "backgroundColor": "#090b0a",
+    "backgroundColor": "#090c0b",
     "allowMixedContent": true
   }
 }
